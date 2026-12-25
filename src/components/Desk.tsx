@@ -158,6 +158,9 @@ function NowPlaying({ store, state }: { store: AppStore; state: AppState }) {
         >
           <NextIcon />
         </button>
+        {probe.bitrate ? <span className={s.controlsNote}>{probe.bitrate} kbps</span> : null}
+      </div>
+      <div className={s.controls}>
         <button
           type="button"
           className={cx(s.btn, s.btnSmall, s.btnGhost)}
@@ -176,7 +179,6 @@ function NowPlaying({ store, state }: { store: AppStore; state: AppState }) {
             Bloquear artista
           </button>
         ) : null}
-        {probe.bitrate ? <span className={s.controlsNote}>{probe.bitrate} kbps</span> : null}
       </div>
     </section>
   )
@@ -431,11 +433,11 @@ export function ActivityList({ entries }: { entries: LogEntry[] }) {
   return (
     <ul className={s.activityList}>
       {entries.map((entry) => (
-        <li key={entry.id} className={cx(s.activityRow, entry.level === 'warn' && s.activityWarn, entry.level === 'error' && s.activityError)}>
+        <li key={entry.id} className={cx(s.activityItem, entry.level === 'warn' && s.activityWarn, entry.level === 'error' && s.activityError)}>
           <span className={s.activityTime}>
-            {new Date(entry.timestamp).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+            {new Date(entry.timestamp).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
           </span>
-          <span className={s.activityMsg}>{entry.message}</span>
+          <span>{entry.message}</span>
         </li>
       ))}
     </ul>
@@ -447,7 +449,7 @@ export function Desk({ store, state }: { store: AppStore; state: AppState }) {
   const queue = state.queue
   const autoQueue = state.settings.player.autoQueue
   const busy = Boolean(store.busyAction)
-  const recent = activityEntries(state.logs, 'requests').slice(0, 5)
+  const recent = activityEntries(state.logs, 'requests').slice(0, 8)
 
   const submitManual = (event: FormEvent) => {
     event.preventDefault()
@@ -455,17 +457,17 @@ export function Desk({ store, state }: { store: AppStore; state: AppState }) {
   }
 
   return (
-    <div className={s.page}>
+    <div className={s.desk}>
       <NowPlaying store={store} state={state} />
 
-      <PaidRequestsPanel store={store} items={state.paidRequests} />
+      <section className={s.queue} aria-label="Fila de pedidos">
+        <PaidRequestsPanel store={store} items={state.paidRequests} />
 
-      <section className={s.section} aria-label="Fila de pedidos">
-        <div className={s.sectionHead}>
-          <span className={s.label}>
+        <div className={s.queueHeader}>
+          <span className={s.label} style={{ flex: 1 }}>
             Fila ({queue.length})
           </span>
-          <div className={s.headControls}>
+          <div className={s.controls}>
             <Switch
               on={autoQueue}
               label="Auto-fila"
@@ -506,28 +508,8 @@ export function Desk({ store, state }: { store: AppStore; state: AppState }) {
           </div>
         </div>
 
-        <form className={s.addForm} onSubmit={submitManual}>
-          <input
-            className={s.input}
-            value={store.manualQuery}
-            onChange={(event) => store.setManualQuery(event.target.value)}
-            placeholder="Adicionar música ou link (Apple Music, Spotify, YouTube)"
-            aria-label="Música ou link"
-          />
-          <input
-            className={cx(s.input, s.addUser)}
-            value={store.manualUser}
-            onChange={(event) => store.setManualUser(event.target.value)}
-            placeholder="@viewer"
-            aria-label="Quem pediu"
-          />
-          <button type="submit" className={cx(s.btn, s.btnPrimary)} disabled={busy}>
-            Adicionar
-          </button>
-        </form>
-
         {queue.length ? (
-          <ul className={s.list}>
+          <ul className={s.queueList}>
             {queue.map((item, index) => {
               const reviewing = store.reviewId === item.id
               const canPlayNext =
@@ -558,25 +540,43 @@ export function Desk({ store, state }: { store: AppStore; state: AppState }) {
             })}
           </ul>
         ) : (
-          <div className={cx(s.card, s.cardPad)}>
+          <div className={s.queueEmpty}>
             <p className={s.hint}>
               Fila vazia. Quando alguém digitar <code>{state.settings.twitch.requestCommand} nome da música</code> no chat, o pedido aparece aqui.
             </p>
           </div>
         )}
+
+        <form className={s.addForm} onSubmit={submitManual}>
+          <input
+            className={cx(s.input, s.addSong)}
+            value={store.manualQuery}
+            onChange={(event) => store.setManualQuery(event.target.value)}
+            placeholder="Adicionar música ou link (Apple Music, Spotify, YouTube)"
+            aria-label="Música ou link"
+          />
+          <input
+            className={cx(s.input, s.addFor)}
+            value={store.manualUser}
+            onChange={(event) => store.setManualUser(event.target.value)}
+            placeholder="@viewer"
+            aria-label="Quem pediu"
+          />
+          <button type="submit" className={cx(s.btn, s.btnPrimary)} disabled={busy}>
+            Adicionar
+          </button>
+        </form>
       </section>
 
-      {recent.length ? (
-        <section className={s.section} aria-label="Atividade recente">
-          <div className={s.sectionHead}>
-            <span className={s.label}>Atividade recente</span>
-            <button type="button" className={cx(s.btn, s.btnSmall, s.btnGhost)} onClick={() => store.setView('activity')}>
-              Ver tudo
-            </button>
-          </div>
-          <ActivityList entries={recent} />
-        </section>
-      ) : null}
+      <aside className={s.activity} aria-label="Atividade recente">
+        <div className={s.sectionHead} style={{ marginBottom: 10 }}>
+          <span className={s.label}>Atividade recente</span>
+          <button type="button" className={cx(s.btn, s.btnSmall, s.btnGhost)} onClick={() => store.setView('activity')}>
+            Ver tudo
+          </button>
+        </div>
+        <ActivityList entries={recent} />
+      </aside>
     </div>
   )
 }

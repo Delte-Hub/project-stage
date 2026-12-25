@@ -71,6 +71,10 @@
   --c-branco: #f7f6ff;
   --c-suave: #c3c8f2;
 
+  --lavender: var(--c-lavanda);
+  --periwinkle: var(--c-peri);
+  --pink: var(--c-rosa);
+  --bg-top: #121628;
   --bg: #0b0f1d;
   --bg-grad: linear-gradient(165deg, #121628 0%, #0e1222 52%, #0b0f1d 100%);
   --sunken: rgba(11, 15, 29, 0.72);

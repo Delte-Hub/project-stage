@@ -1193,8 +1193,13 @@
 /* ---- Paid Requests, Moderation & History/Retrospectiva ---------------- */
 
 .paidPanel {
+  padding-top: 12px;
   border-bottom: 1px solid rgba(255, 194, 236, 0.28);
   background: linear-gradient(180deg, rgba(255, 194, 236, 0.09), rgba(201, 190, 255, 0.05));
+}
+
+.paidPanel .sectionHead {
+  padding: 0 16px;
 }
 
 .rowPaid {
