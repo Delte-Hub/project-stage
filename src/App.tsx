@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { AlertStack, Nav, TitleBar } from './components/Chrome'
 import { Desk } from './components/Desk'
+import { HistoryView } from './components/HistoryView'
 import { Listen } from './components/Listen'
 import { Activity, FirstRun, Help, Overlay } from './components/Pages'
 import { Setup } from './components/Setup'
@@ -8,10 +9,9 @@ import type { AppState } from './types'
 import s from './ui.module.css'
 import { useAppStore, type AppStore } from './useAppStore'
 
-const SETUP_SKIPPED_KEY = 'applecrap.firstRunDone'
-const LISTEN_UNLOCKED_KEY = 'applecrap.listenUnlocked'
+const SETUP_SKIPPED_KEY = 'projectStage.firstRunDone'
+const LISTEN_UNLOCKED_KEY = 'projectStage.listenUnlocked'
 
-// A brand-new install: no way to reach Twitch chat has been set up yet.
 function needsSetup(state: AppState) {
   return !state.auth.broadcaster && !state.auth.bot && !state.settings.twitch.oauthToken
 }
@@ -25,27 +25,25 @@ function readFlag(key: string) {
 }
 
 function Main({ store, state }: { store: AppStore; state: AppState }) {
-  // Listen together hides until the apple is clicked three times. Once
-  // found, it stays.
-  const [listenUnlocked, setListenUnlocked] = useState(() => readFlag(LISTEN_UNLOCKED_KEY) || state.listen.phase !== 'off')
+  const [listenUnlocked, setListenUnlocked] = useState(
+    () => readFlag(LISTEN_UNLOCKED_KEY) || state.listen.phase !== 'off',
+  )
   const unlockListen = () => {
     try {
       window.localStorage.setItem(LISTEN_UNLOCKED_KEY, '1')
     } catch {
-      // Private storage unavailable: it hides again next time.
+      /* ignore */
     }
     setListenUnlocked(true)
     store.setView('listen')
   }
 
-  // Decided once, when the app opens: finishing a step mid-setup mustn't
-  // yank the guide away.
   const [firstRun, setFirstRun] = useState(() => needsSetup(state) && !readFlag(SETUP_SKIPPED_KEY))
   const finishFirstRun = () => {
     try {
       window.localStorage.setItem(SETUP_SKIPPED_KEY, '1')
     } catch {
-      // Private storage unavailable: the guide simply shows again next time.
+      /* ignore */
     }
     setFirstRun(false)
     store.setView('desk')
@@ -61,6 +59,9 @@ function Main({ store, state }: { store: AppStore; state: AppState }) {
         break
       case 'overlay':
         page = <Overlay store={store} state={state} />
+        break
+      case 'history':
+        page = <HistoryView store={store} state={state} />
         break
       case 'activity':
         page = <Activity store={store} state={state} />
@@ -93,6 +94,7 @@ function Main({ store, state }: { store: AppStore; state: AppState }) {
         }}
         onShowPlayer={store.showPlayer}
         showListen={listenUnlocked}
+        paidCount={state.paidRequests.length}
       />
       <main className={s.content}>
         <AlertStack store={store} state={state} />

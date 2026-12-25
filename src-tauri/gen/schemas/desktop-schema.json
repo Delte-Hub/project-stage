@@ -177,6 +177,12 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Enables the approve_paid_request command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-approve-paid-request",
+          "markdownDescription": "Enables the approve_paid_request command without any pre-configured scope."
+        },
+        {
           "description": "Enables the approve_request command without any pre-configured scope.",
           "type": "string",
           "const": "allow-approve-request",
@@ -187,6 +193,18 @@
           "type": "string",
           "const": "allow-begin-twitch-sign-in",
           "markdownDescription": "Enables the begin_twitch_sign_in command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the block_artist command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-block-artist",
+          "markdownDescription": "Enables the block_artist command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the block_track command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-block-track",
+          "markdownDescription": "Enables the block_track command without any pre-configured scope."
         },
         {
           "description": "Enables the bootstrap_app command without any pre-configured scope.",
@@ -231,6 +249,12 @@
           "markdownDescription": "Enables the dismiss_alert command without any pre-configured scope."
         },
         {
+          "description": "Enables the dismiss_paid_request command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-dismiss-paid-request",
+          "markdownDescription": "Enables the dismiss_paid_request command without any pre-configured scope."
+        },
+        {
           "description": "Enables the dispatch_next_request command without any pre-configured scope.",
           "type": "string",
           "const": "allow-dispatch-next-request",
@@ -247,6 +271,30 @@
           "type": "string",
           "const": "allow-export-diagnostics",
           "markdownDescription": "Enables the export_diagnostics command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_control_token command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-control-token",
+          "markdownDescription": "Enables the get_control_token command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_history command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-history",
+          "markdownDescription": "Enables the get_history command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_ranking command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-ranking",
+          "markdownDescription": "Enables the get_ranking command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_retrospective command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-retrospective",
+          "markdownDescription": "Enables the get_retrospective command without any pre-configured scope."
         },
         {
           "description": "Enables the import_legacy_state command without any pre-configured scope.",
@@ -321,6 +369,12 @@
           "markdownDescription": "Enables the player_show command without any pre-configured scope."
         },
         {
+          "description": "Enables the regenerate_control_token command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-regenerate-control-token",
+          "markdownDescription": "Enables the regenerate_control_token command without any pre-configured scope."
+        },
+        {
           "description": "Enables the remove_request command without any pre-configured scope.",
           "type": "string",
           "const": "allow-remove-request",
@@ -345,6 +399,12 @@
           "markdownDescription": "Enables the run_probe command without any pre-configured scope."
         },
         {
+          "description": "Enables the save_pixgg_widget_url command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-save-pixgg-widget-url",
+          "markdownDescription": "Enables the save_pixgg_widget_url command without any pre-configured scope."
+        },
+        {
           "description": "Enables the save_settings command without any pre-configured scope.",
           "type": "string",
           "const": "allow-save-settings",
@@ -363,10 +423,28 @@
           "markdownDescription": "Enables the send_request_to_manual_review command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_requests_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-requests-open",
+          "markdownDescription": "Enables the set_requests_open command without any pre-configured scope."
+        },
+        {
           "description": "Enables the sign_out_twitch command without any pre-configured scope.",
           "type": "string",
           "const": "allow-sign-out-twitch",
           "markdownDescription": "Enables the sign_out_twitch command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the unblock_artist command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-unblock-artist",
+          "markdownDescription": "Enables the unblock_artist command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the unblock_track command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-unblock-track",
+          "markdownDescription": "Enables the unblock_track command without any pre-configured scope."
         },
         {
           "description": "Enables the window_close command without any pre-configured scope.",
@@ -393,6 +471,12 @@
           "markdownDescription": "Enables the window_toggle_maximize command without any pre-configured scope."
         },
         {
+          "description": "Denies the approve_paid_request command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-approve-paid-request",
+          "markdownDescription": "Denies the approve_paid_request command without any pre-configured scope."
+        },
+        {
           "description": "Denies the approve_request command without any pre-configured scope.",
           "type": "string",
           "const": "deny-approve-request",
@@ -403,6 +487,18 @@
           "type": "string",
           "const": "deny-begin-twitch-sign-in",
           "markdownDescription": "Denies the begin_twitch_sign_in command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the block_artist command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-block-artist",
+          "markdownDescription": "Denies the block_artist command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the block_track command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-block-track",
+          "markdownDescription": "Denies the block_track command without any pre-configured scope."
         },
         {
           "description": "Denies the bootstrap_app command without any pre-configured scope.",
@@ -447,6 +543,12 @@
           "markdownDescription": "Denies the dismiss_alert command without any pre-configured scope."
         },
         {
+          "description": "Denies the dismiss_paid_request command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-dismiss-paid-request",
+          "markdownDescription": "Denies the dismiss_paid_request command without any pre-configured scope."
+        },
+        {
           "description": "Denies the dispatch_next_request command without any pre-configured scope.",
           "type": "string",
           "const": "deny-dispatch-next-request",
@@ -463,6 +565,30 @@
           "type": "string",
           "const": "deny-export-diagnostics",
           "markdownDescription": "Denies the export_diagnostics command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_control_token command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-control-token",
+          "markdownDescription": "Denies the get_control_token command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_history command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-history",
+          "markdownDescription": "Denies the get_history command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_ranking command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-ranking",
+          "markdownDescription": "Denies the get_ranking command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_retrospective command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-retrospective",
+          "markdownDescription": "Denies the get_retrospective command without any pre-configured scope."
         },
         {
           "description": "Denies the import_legacy_state command without any pre-configured scope.",
@@ -537,6 +663,12 @@
           "markdownDescription": "Denies the player_show command without any pre-configured scope."
         },
         {
+          "description": "Denies the regenerate_control_token command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-regenerate-control-token",
+          "markdownDescription": "Denies the regenerate_control_token command without any pre-configured scope."
+        },
+        {
           "description": "Denies the remove_request command without any pre-configured scope.",
           "type": "string",
           "const": "deny-remove-request",
@@ -561,6 +693,12 @@
           "markdownDescription": "Denies the run_probe command without any pre-configured scope."
         },
         {
+          "description": "Denies the save_pixgg_widget_url command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-save-pixgg-widget-url",
+          "markdownDescription": "Denies the save_pixgg_widget_url command without any pre-configured scope."
+        },
+        {
           "description": "Denies the save_settings command without any pre-configured scope.",
           "type": "string",
           "const": "deny-save-settings",
@@ -579,10 +717,28 @@
           "markdownDescription": "Denies the send_request_to_manual_review command without any pre-configured scope."
         },
         {
+          "description": "Denies the set_requests_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-requests-open",
+          "markdownDescription": "Denies the set_requests_open command without any pre-configured scope."
+        },
+        {
           "description": "Denies the sign_out_twitch command without any pre-configured scope.",
           "type": "string",
           "const": "deny-sign-out-twitch",
           "markdownDescription": "Denies the sign_out_twitch command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the unblock_artist command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-unblock-artist",
+          "markdownDescription": "Denies the unblock_artist command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the unblock_track command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-unblock-track",
+          "markdownDescription": "Denies the unblock_track command without any pre-configured scope."
         },
         {
           "description": "Denies the window_close command without any pre-configured scope.",

@@ -1,953 +1,658 @@
 <!doctype html>
-<html lang="en">
+<html lang="pt-BR">
 <head>
 <meta charset="utf-8" />
-<title>AppleCrap Now Playing</title>
+<meta name="viewport" content="width=560, initial-scale=1" />
+<title>Project Stage — Overlay 560x240</title>
 <style>
-  @font-face { font-family: 'Saira Semi Condensed'; font-weight: 600; src: url('/fonts/display-600.woff2') format('woff2'); }
-  @font-face { font-family: 'Saira Semi Condensed'; font-weight: 700; src: url('/fonts/display-700.woff2') format('woff2'); }
-  @font-face { font-family: 'IBM Plex Sans'; font-weight: 400; src: url('/fonts/text-400.woff2') format('woff2'); }
-  @font-face { font-family: 'IBM Plex Sans'; font-weight: 500; src: url('/fonts/text-500.woff2') format('woff2'); }
+  @font-face {
+    font-family: 'Montserrat';
+    font-style: normal;
+    font-weight: 500;
+    font-display: swap;
+    src: url('/fonts/montserrat-500-latin-ext.woff2') format('woff2');
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF;
+  }
+  @font-face {
+    font-family: 'Montserrat';
+    font-style: normal;
+    font-weight: 500;
+    font-display: swap;
+    src: url('/fonts/montserrat-500-latin.woff2') format('woff2');
+  }
+  @font-face {
+    font-family: 'Montserrat';
+    font-style: normal;
+    font-weight: 600;
+    font-display: swap;
+    src: url('/fonts/montserrat-600-latin-ext.woff2') format('woff2');
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF;
+  }
+  @font-face {
+    font-family: 'Montserrat';
+    font-style: normal;
+    font-weight: 600;
+    font-display: swap;
+    src: url('/fonts/montserrat-600-latin.woff2') format('woff2');
+  }
+  @font-face {
+    font-family: 'Montserrat';
+    font-style: normal;
+    font-weight: 700;
+    font-display: swap;
+    src: url('/fonts/montserrat-700-latin-ext.woff2') format('woff2');
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF;
+  }
+  @font-face {
+    font-family: 'Montserrat';
+    font-style: normal;
+    font-weight: 700;
+    font-display: swap;
+    src: url('/fonts/montserrat-700-latin.woff2') format('woff2');
+  }
+  @font-face {
+    font-family: 'Montserrat';
+    font-style: normal;
+    font-weight: 800;
+    font-display: swap;
+    src: url('/fonts/montserrat-800-latin-ext.woff2') format('woff2');
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF;
+  }
+  @font-face {
+    font-family: 'Montserrat';
+    font-style: normal;
+    font-weight: 800;
+    font-display: swap;
+    src: url('/fonts/montserrat-800-latin.woff2') format('woff2');
+  }
 
-  /* Same palette as the app: warm near-black, amber for music, violet for
-     Twitch. With "colors from the album art" on, --accent and --tint follow
-     each song's artwork. The page itself is transparent; OBS lays it over
-     the scene. Each style is its own address (?style=...), so every OBS
-     source draws only the style it shows. */
   :root {
-    --card: rgba(18, 17, 20, 0.9);
-    --chip: rgba(18, 17, 20, 0.84);
-    --line: rgba(255, 255, 255, 0.07);
-    --text: #f2efea;
-    --muted: #c8c3cc;
-    --dim: #8a8591;
-    --twitch: #c9beff;
-    --twitch-soft: #2a2440;
+    --c-lavanda: #c9beff;
+    --c-aqua: #8ff0ff;
+    --c-peri: #8fa8ff;
+    --c-rosa: #ffc2ec;
+    --c-branco: #f7f6ff;
+    --c-suave: #c3c8f2;
+    --c-bg-1: rgba(18, 22, 40, 0.90);
+    --c-bg-2: rgba(11, 15, 29, 0.92);
   }
 
-  #root {
-    --accent: #f2a93b;
-    --accent-soft: #2b2119;
-    --tint: var(--card);
-    /* Fixed per style, so a long title never resizes the source in OBS. */
-    --width: 520px;
+  * {
+    box-sizing: border-box;
+    font-family: 'Montserrat', system-ui, -apple-system, sans-serif;
   }
-
-  * { box-sizing: border-box; }
-
-  /* `hidden` must win over the display rules below. */
-  [hidden] { display: none !important; }
 
   html, body {
     margin: 0;
     padding: 0;
-    /* The full source size, so a Card scaled up past its own layout size
-       isn't clipped to it. */
-    height: 100%;
-    background: transparent;
+    width: 560px;
+    height: 240px;
     overflow: hidden;
-    font-family: 'IBM Plex Sans', 'Segoe UI', sans-serif;
-    color: var(--text);
+    background: transparent;
+    color: var(--c-branco);
     -webkit-font-smoothing: antialiased;
   }
 
-  /* Preview only (opened from the app): a stand-in for the stream. */
-  body.preview {
-    min-height: 100vh;
-    background:
-      linear-gradient(135deg, rgba(0, 0, 0, 0.25), rgba(0, 0, 0, 0.55)),
-      repeating-conic-gradient(#3a4452 0% 25%, #333c48 0% 50%) 0 0 / 32px 32px;
-  }
-
-  .preview-note {
-    display: none;
-    position: fixed;
-    right: 16px;
-    bottom: 12px;
-    font-size: 12px;
-    color: rgba(255, 255, 255, 0.6);
-  }
-
-  body.preview:not(.embedded) .preview-note { display: block; }
-
-  /* Scaled to fit the source for the Card style (see fitStage). */
-  #stage { transform-origin: top left; }
-
   #root {
-    width: calc(var(--width) + 40px);
-    padding: 20px;
+    width: 560px;
+    height: 240px;
+    padding: 8px 10px;
     display: flex;
     flex-direction: column;
+    justify-content: center;
     gap: 8px;
-    /* Hidden until something plays, so an idle scene stays clean. */
+    transition: opacity 280ms ease, transform 280ms ease;
+  }
+
+  #root.is-hidden {
     opacity: 0;
-    transform: translateY(10px);
-    transition: opacity 420ms ease, transform 420ms ease;
+    transform: translateY(6px);
   }
 
-  #root.visible {
-    opacity: 1;
-    transform: translateY(0);
+  /* Glass cards with iridescent thin border */
+  .card,
+  .next {
+    position: relative;
+    border-radius: 16px;
+    background:
+      radial-gradient(120% 140% at 100% 0%, rgba(143, 168, 255, 0.22), transparent 55%),
+      radial-gradient(90% 120% at 0% 100%, rgba(143, 240, 255, 0.12), transparent 60%),
+      linear-gradient(160deg, var(--c-bg-1), var(--c-bg-2));
+    box-shadow: 0 6px 20px rgba(7, 10, 28, 0.52), 0 0 14px rgba(143, 168, 255, 0.16);
+    overflow: hidden;
   }
 
-  /* Parts only some styles use. */
-  .backdrop, .hole, .knob, .disc, .pill-fill, .pill-line { display: none; }
-
-  /* ---- Default ------------------------------------------------------------ */
+  .card::before,
+  .next::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1.4px;
+    background: linear-gradient(130deg, #8ff0ff 0%, #8fa8ff 34%, #c9beff 66%, #ffc2ec 100%);
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+  }
 
   .card {
-    position: relative;
     display: grid;
-    grid-template-columns: 76px minmax(0, 1fr);
+    grid-template-columns: 78px minmax(0, 1fr);
     align-items: center;
     gap: 14px;
-    width: var(--width);
-    padding: 12px;
-    border-radius: 14px;
-    background: var(--tint);
-    border: 1px solid var(--line);
-    overflow: hidden;
-    transition: background-color 600ms ease;
+    padding: 11px 14px;
+    min-height: 108px;
+  }
+
+  /* Right-side crystal sparkles matching ref_applecrap_560x240.png */
+  .card::after {
+    content: '';
+    position: absolute;
+    right: 6px;
+    top: 4px;
+    width: 112px;
+    height: 92px;
+    pointer-events: none;
+    background:
+      radial-gradient(circle at 72% 45%, rgba(143, 240, 255, 0.16), transparent 60%),
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 112 92'%3E%3Cpath fill='%23ffffff' d='M84 12C85.2 17.2 87.8 19.8 93 21C87.8 22.2 85.2 24.8 84 30C82.8 24.8 80.2 22.2 75 21C80.2 19.8 82.8 17.2 84 12Z'/%3E%3Cpath fill='%23ffc2ec' fill-opacity='.9' d='M62 46C62.7 49 64 50.3 67 51C64 51.7 62.7 53 62 56C61.3 53 60 51.7 57 51C60 50.3 61.3 49 62 46Z'/%3E%3Ccircle cx='46' cy='22' r='1.2' fill='%23ffffff' opacity='.65'/%3E%3Ccircle cx='98' cy='46' r='1' fill='%238ff0ff' opacity='.75'/%3E%3Ccircle cx='78' cy='68' r='1.1' fill='%23c9beff' opacity='.65'/%3E%3C/svg%3E") center / contain no-repeat;
   }
 
   .art-wrap {
     position: relative;
-    width: 76px;
-    height: 76px;
+    width: 78px;
+    height: 78px;
+    border-radius: 13px;
+    box-shadow: 0 0 0 1.4px rgba(201, 190, 255, 0.85), 0 4px 12px rgba(7, 10, 28, 0.5);
+    flex-shrink: 0;
   }
 
   .art {
-    display: block;
     width: 100%;
     height: 100%;
-    border-radius: 10px;
+    border-radius: 13px;
     object-fit: cover;
-    background: var(--accent-soft);
+    display: block;
+    background: linear-gradient(145deg, #161d3f, #2a3160);
   }
 
   .art-fallback {
+    width: 100%;
+    height: 100%;
+    border-radius: 13px;
+    background: linear-gradient(145deg, #1b2255, #3a2d6b 55%, #121628);
     display: flex;
     align-items: center;
     justify-content: center;
-    font: 700 26px 'Saira Semi Condensed', sans-serif;
-    color: var(--accent);
+    color: var(--c-aqua);
+    font-size: 26px;
+    font-weight: 800;
+  }
+
+  .art-wrap::after {
+    content: '';
+    position: absolute;
+    top: -8px;
+    right: -8px;
+    width: 20px;
+    height: 20px;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ffffff'/%3E%3Cstop offset='1' stop-color='%238ff0ff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath fill='url(%23g)' d='M10 0C11 6 14 9 20 10C14 11 11 14 10 20C9 14 6 11 0 10C6 9 9 6 10 0Z'/%3E%3C/svg%3E") center / contain no-repeat;
+    animation: ac-star 4s ease-in-out infinite;
+    pointer-events: none;
+  }
+
+  @keyframes ac-star {
+    0%, 100% { opacity: 0.55; transform: scale(0.8) rotate(0deg); }
+    50% { opacity: 1; transform: scale(1.06) rotate(22deg); }
   }
 
   .meta {
     position: relative;
+    z-index: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    min-width: 0;
+    gap: 3px;
   }
 
-  .label {
+  .label-row {
     display: flex;
     align-items: center;
     gap: 7px;
     min-width: 0;
-    font: 600 10px 'Saira Semi Condensed', sans-serif;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-    color: var(--accent);
-    white-space: nowrap;
-  }
-
-  .label > .pulse,
-  #label-text { flex: none; }
-
-  /* How to request, on the same line as "Now playing". */
-  .label-hint {
-    flex: 0 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    font: 500 11px 'IBM Plex Sans', 'Segoe UI', sans-serif;
-    letter-spacing: 0;
-    text-transform: none;
-    color: var(--muted);
-  }
-
-  .label-hint::before {
-    content: '·';
-    margin-right: 7px;
-    color: var(--muted);
+    font-size: 10px;
+    line-height: 1.2;
   }
 
   .pulse {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--accent);
-    animation: pulse 2s ease-in-out infinite;
+    width: 7px;
+    height: 7px;
+    flex-shrink: 0;
+    border-radius: 1px;
+    background: linear-gradient(135deg, #ffffff, #8ff0ff 55%, #8fa8ff);
+    transform: rotate(45deg);
+    animation: ac-diamond 2.4s ease-in-out infinite;
   }
 
-  .is-paused .pulse { animation: none; opacity: 0.5; }
-
-  @keyframes pulse {
-    0%, 100% { opacity: 1; transform: scale(1); }
-    50% { opacity: 0.4; transform: scale(0.8); }
+  .is-paused .pulse {
+    animation: none;
+    opacity: 0.45;
   }
 
-  .title {
-    font: 700 23px/1.15 'Saira Semi Condensed', sans-serif;
+  @keyframes ac-diamond {
+    0%, 100% { opacity: 1; transform: rotate(45deg) scale(1); }
+    50% { opacity: 0.55; transform: rotate(45deg) scale(0.76); }
   }
 
-  .sub {
-    font-size: 13px;
-    color: var(--muted);
-  }
-
-  .sub .who { color: var(--twitch); }
-  .sub .sep { color: var(--dim); }
-
-  .points {
-    margin-left: 4px;
-    padding: 0 6px;
-    border-radius: 4px;
-    background: var(--twitch-soft);
-    color: var(--twitch);
-    font-size: 11px;
-  }
-
-  /* Text wider than its box drifts to its end and back instead of being
-     cut off or stretching the overlay. */
-  .marquee {
-    overflow: hidden;
+  #label-text {
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    background: linear-gradient(90deg, #8ff0ff, #c9beff 65%, #ffc2ec);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    color: transparent;
     white-space: nowrap;
   }
 
-  .marquee > span {
-    display: inline-block;
+  .label-hint {
+    color: var(--c-suave);
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    opacity: 0.9;
   }
 
-  /* Fade the edge the text runs off, not the start of the words. */
-  .marquee.scrolling {
-    -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 18px), transparent);
-    mask-image: linear-gradient(90deg, #000 calc(100% - 18px), transparent);
+  .title {
+    font-size: 21px;
+    font-weight: 800;
+    line-height: 1.15;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding-right: 36px;
   }
 
-  .marquee.scrolling > span {
-    animation: drift var(--duration, 10s) ease-in-out infinite alternate;
+  .title > span {
+    background: linear-gradient(90deg, #dffaff 0%, #f7f6ff 35%, #d6cbff 68%, #ffd7f3 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    color: transparent;
+    filter: drop-shadow(0 1.5px 0 rgba(5, 6, 26, 0.92));
   }
 
-  @keyframes drift {
-    0%, 18% { transform: translateX(0); }
-    82%, 100% { transform: translateX(var(--shift, 0)); }
+  .sub {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--c-suave);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding-right: 28px;
+  }
+
+  .sub .artist {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .sub .who {
+    color: var(--c-lavanda);
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 6px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--c-aqua);
+    background: rgba(143, 168, 255, 0.22);
+    border: 1px solid rgba(201, 190, 255, 0.5);
+    flex-shrink: 0;
+  }
+
+  .badge.paid {
+    color: #0b0f1d;
+    background: linear-gradient(90deg, #8ff0ff, #ffc2ec);
+    border-color: transparent;
   }
 
   .progress {
     position: relative;
-    height: 3px;
+    height: 6px;
     margin-top: 7px;
-  }
-
-  .progress-track {
-    height: 100%;
-    border-radius: 2px;
-    background: rgba(255, 255, 255, 0.1);
-    overflow: hidden;
-  }
-
-  .progress-fill {
-    height: 100%;
-    width: 0;
-    border-radius: 2px;
-    background: var(--accent);
-    transition: width 1s linear, background-color 600ms ease;
-  }
-
-  /* ---- Compact: the pill is the progress bar ----------------------------- */
-
-  #root[data-style='compact'] { --width: 400px; }
-
-  [data-style='compact'] .card {
-    display: block;
-    height: 40px;
-    padding: 0;
     border-radius: 999px;
-    background: var(--card);
-  }
-
-  [data-style='compact'] .art-wrap,
-  [data-style='compact'] .meta { display: none; }
-
-  [data-style='compact'] .pill-fill {
-    display: block;
-    position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    width: 0;
-    /* The played part, in the song's color; its right edge is the playhead. */
-    background: color-mix(in srgb, var(--accent) 42%, rgba(18, 17, 20, 0.9));
-    border-right: 2px solid var(--accent);
-    transition: width 1s linear, background-color 600ms ease;
-  }
-
-  [data-style='compact'] .pill-line {
-    display: flex;
-    align-items: center;
-    position: relative;
-    height: 100%;
-    padding: 0 20px;
-  }
-
-  .pill-line .marquee { width: 100%; }
-
-  .pill-title {
-    font: 700 17px 'Saira Semi Condensed', sans-serif;
-  }
-
-  .pill-artist {
-    margin-left: 8px;
-    font: 600 12px 'Saira Semi Condensed', sans-serif;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-    color: var(--muted);
-  }
-
-  /* ---- Card: tall, for Starting Soon / BRB scenes; scales to the source --- */
-
-  #root[data-style='card'] { --width: 360px; }
-
-  [data-style='card'] .card {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 16px;
-    padding: 20px;
-    border-radius: 22px;
-    background: rgba(10, 10, 12, 0.55);
-  }
-
-  [data-style='card'] .backdrop {
-    display: block;
-    position: absolute;
-    inset: -60px;
-    background: var(--tint) center / cover no-repeat;
-    background-image: var(--art-url, none);
-    filter: blur(34px) saturate(1.3) brightness(0.5);
-  }
-
-  [data-style='card'] .art-wrap { width: 100%; height: auto; aspect-ratio: 1; }
-  [data-style='card'] .art { border-radius: 14px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); }
-  [data-style='card'] .art-fallback { font-size: 84px; }
-  [data-style='card'] .meta { gap: 3px; }
-  [data-style='card'] .title { font-size: 28px; }
-  [data-style='card'] .sub { font-size: 14px; }
-  [data-style='card'] .progress { margin-top: 14px; }
-  [data-style='card'] .progress-track { background: rgba(255, 255, 255, 0.18); }
-
-  [data-style='card'] .knob {
-    display: block;
-    position: absolute;
-    top: 50%;
-    left: 0;
-    width: 12px;
-    height: 12px;
-    margin: -6px 0 0 -6px;
-    border-radius: 50%;
-    background: var(--accent);
-    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85);
-    transition: left 1s linear, background-color 600ms ease;
-  }
-
-  /* ---- Vinyl: a spinning record with the progress around its edge -------- */
-
-  [data-style='vinyl'] .card {
-    display: block;
-    height: 132px;
-    padding: 0;
-    border: 0;
-    border-radius: 0;
-    background: none;
+    background: rgba(195, 200, 242, 0.18);
     overflow: visible;
   }
 
-  [data-style='vinyl'] .art-wrap,
-  [data-style='vinyl'] .progress { display: none; }
-
-  [data-style='vinyl'] .meta {
-    position: absolute;
-    left: 66px;
-    right: 0;
-    top: 22px;
-    bottom: 22px;
-    justify-content: center;
-    padding: 0 16px 0 84px;
-    border-radius: 14px;
-    background: var(--tint);
-    border: 1px solid var(--line);
-  }
-
-  [data-style='vinyl'] .disc {
-    display: block;
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 132px;
-    height: 132px;
-    z-index: 1;
-  }
-
-  .ring {
-    position: absolute;
-    inset: 0;
-    width: 100%;
+  .progress-fill {
+    position: relative;
     height: 100%;
-    /* Start at the top and run clockwise, the way the record turns. */
-    transform: rotate(-90deg);
+    width: 0%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #8ff0ff 0%, #8fa8ff 58%, #c9beff 100%);
+    transition: width 450ms linear;
   }
 
-  .ring-track { stroke: rgba(255, 255, 255, 0.1); }
-
-  .ring-fill {
-    stroke: var(--accent);
-    transition: stroke-dasharray 1s linear, stroke 600ms ease;
-  }
-
-  .ring-arm {
+  .progress-thumb {
     position: absolute;
-    inset: 0;
-    transition: transform 1s linear;
+    right: -5px;
+    top: 50%;
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    background: linear-gradient(135deg, #ffffff 0%, #8ff0ff 55%, #c9beff 100%);
+    transform: translateY(-50%) rotate(45deg);
+    box-shadow: 0 0 10px rgba(143, 240, 255, 0.95);
   }
 
-  .ring-arm .knob {
-    display: block;
-    position: absolute;
-    left: 60px;
-    top: -1px;
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    background: var(--accent);
-    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85);
-  }
-
-  .record {
-    position: absolute;
-    /* Out to the inside edge of the progress ring (r 46 - 2 of 50). */
-    inset: 6%;
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background:
-      radial-gradient(circle, transparent 0 44%, rgba(255, 255, 255, 0.06) 45%, transparent 47%),
-      repeating-radial-gradient(circle, #121214 0 2px, #1d1d21 2px 3px);
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
-    animation: spin 5s linear infinite;
-  }
-
-  .is-paused .record { animation-play-state: paused; }
-
-  .record .art {
-    position: absolute;
-    width: 45%;
-    height: 45%;
-    border-radius: 50%;
-  }
-
-  .record .art-fallback { font-size: 16px; }
-
-  .record .hole {
-    display: block;
-    position: absolute;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: #0b0b0d;
-    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.15);
-  }
-
-  @keyframes spin { to { transform: rotate(360deg); } }
-
-  /* ---- Next up and the request line (every style) ------------------------- */
-
+  /* Next Up card */
   .next {
-    width: var(--width);
-    padding: 8px 12px 9px;
-    border-radius: 12px;
-    background: var(--chip);
-    border: 1px solid var(--line);
+    padding: 9px 14px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
   }
 
-  .next-label {
-    font: 600 10px 'Saira Semi Condensed', sans-serif;
-    letter-spacing: 0.16em;
+  .next-head {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.18em;
     text-transform: uppercase;
-    color: var(--dim);
-    margin-bottom: 3px;
+    color: var(--c-lavanda);
+  }
+
+  .next-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
   }
 
   .next-item {
-    display: flex;
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    align-items: center;
     gap: 8px;
-    font-size: 13px;
-    line-height: 1.6;
-    color: var(--text);
+    font-size: 12.5px;
+    line-height: 1.25;
   }
 
-  .next-num {
-    width: 12px;
-    flex: 0 0 auto;
-    color: var(--dim);
-    text-align: right;
-    font-variant-numeric: tabular-nums;
+  .next-idx {
+    font-weight: 700;
+    color: var(--c-aqua);
   }
 
-  .next-song {
-    flex: 1;
+  .next-track {
     min-width: 0;
     overflow: hidden;
-    white-space: nowrap;
     text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--c-branco);
+    font-weight: 600;
   }
 
-  .next-song span { color: var(--muted); }
+  .next-artist {
+    color: var(--c-suave);
+    font-weight: 500;
+  }
 
   .next-who {
-    flex: 0 0 auto;
-    max-width: 36%;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    color: var(--twitch);
+    color: var(--c-lavanda);
+    font-weight: 600;
     font-size: 12px;
+    white-space: nowrap;
   }
 
-  /* A new song slides in. */
-  .bump { animation: bump 520ms ease; }
-
-  @keyframes bump {
-    0% { opacity: 0; transform: translateX(-14px); }
-    100% { opacity: 1; transform: translateX(0); }
+  .next-empty {
+    font-size: 12px;
+    color: var(--c-suave);
+    opacity: 0.85;
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    .marquee.scrolling > span, .pulse, .bump, .record { animation: none; }
+  /* Optional dark-scene mode (?style=cena) */
+  #root[data-style='cena'] {
+    background: linear-gradient(170deg, #121628, #0e1222 60%, #0b0f1d);
+    gap: 4px;
+  }
+  #root[data-style='cena'] .card,
+  #root[data-style='cena'] .next {
+    background: transparent;
+    box-shadow: none;
+    border-radius: 0;
+  }
+  #root[data-style='cena'] .card::before,
+  #root[data-style='cena'] .next::before {
+    display: none;
+  }
+  #root[data-style='cena'] .card {
+    border-bottom: 1.2px solid rgba(143, 240, 255, 0.45);
   }
 </style>
 </head>
 <body>
-  <div id="stage">
-    <div id="root" data-style="default">
-      <div class="card" id="card">
-        <div class="backdrop" id="backdrop"></div>
-        <div class="pill-fill" id="pill-fill"></div>
-        <div class="pill-line"><div class="marquee" id="pill"><span></span></div></div>
-        <div class="art-wrap">
-          <div class="art art-fallback"></div>
-          <img class="art" alt="" hidden />
+  <div id="root" data-style="default">
+    <section class="card" aria-label="Tocando agora">
+      <div class="art-wrap">
+        <img id="art" class="art" alt="" style="display:none" />
+        <div id="art-fallback" class="art-fallback">♪</div>
+      </div>
+      <div class="meta">
+        <div class="label-row">
+          <span class="pulse" aria-hidden="true"></span>
+          <span id="label-text">TOCANDO AGORA</span>
+          <span id="hint" class="label-hint"></span>
         </div>
-        <div class="disc">
-          <svg class="ring" viewBox="0 0 100 100" aria-hidden="true">
-            <circle class="ring-track" cx="50" cy="50" r="46" fill="none" stroke-width="4" />
-            <circle class="ring-fill" id="ring-fill" cx="50" cy="50" r="46" fill="none" stroke-width="4" stroke-linecap="round" stroke-dasharray="0 289.03" />
-          </svg>
-          <div class="record">
-            <div class="art art-fallback"></div>
-            <img class="art" alt="" hidden />
-            <div class="hole"></div>
-          </div>
-          <div class="ring-arm" id="ring-arm"><span class="knob"></span></div>
+        <div class="title"><span id="title">Aguardando música...</span></div>
+        <div class="sub">
+          <span id="artist" class="artist">Toque algo no Apple Music ou peça no chat</span>
+          <span id="who" class="who" style="display:none"></span>
+          <span id="badge" class="badge" style="display:none"></span>
         </div>
-        <div class="meta">
-          <div class="label"><span class="pulse"></span><span id="label-text">Now playing</span><span class="label-hint" id="hint" hidden></span></div>
-          <div class="marquee title" id="title"><span></span></div>
-          <div class="marquee sub" id="sub"><span></span></div>
-          <div class="progress" id="progress" hidden>
-            <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
-            <span class="knob" id="bar-knob"></span>
+        <div class="progress">
+          <div id="progress-fill" class="progress-fill">
+            <div class="progress-thumb"></div>
           </div>
         </div>
       </div>
-      <div class="next" id="next" hidden>
-        <div class="next-label">Next up</div>
-        <div id="next-items"></div>
-      </div>
-    </div>
+    </section>
+
+    <section id="next-box" class="next" aria-label="A seguir">
+      <div class="next-head">A SEGUIR</div>
+      <ul id="next-list" class="next-list">
+        <li class="next-empty">Fila vazia — use !sr no chat para pedir uma música.</li>
+      </ul>
+    </section>
   </div>
-  <div class="preview-note">Preview — in OBS this sits on top of your scene.</div>
 
 <script>
 (function () {
-  'use strict'
+  const params = new URLSearchParams(window.location.search)
+  const style = params.get('style') || 'default'
+  const root = document.getElementById('root')
+  root.setAttribute('data-style', style)
 
-  const $ = (id) => document.getElementById(id)
-  const stage = $('stage')
-  const root = $('root')
-  const card = $('card')
-  const backdrop = $('backdrop')
-  const labelText = $('label-text')
-  const titleEl = $('title')
-  const subEl = $('sub')
-  const pillEl = $('pill')
-  const pillFill = $('pill-fill')
-  const progress = $('progress')
-  const progressFill = $('progress-fill')
-  const barKnob = $('bar-knob')
-  const ringFill = $('ring-fill')
-  const ringArm = $('ring-arm')
-  const nextEl = $('next')
-  const nextItems = $('next-items')
-  const hintEl = $('hint')
-  const arts = Array.from(document.querySelectorAll('img.art'))
-  const fallbacks = Array.from(document.querySelectorAll('.art-fallback'))
-  const RING_LENGTH = 2 * Math.PI * 46
+  const artEl = document.getElementById('art')
+  const artFallbackEl = document.getElementById('art-fallback')
+  const labelTextEl = document.getElementById('label-text')
+  const hintEl = document.getElementById('hint')
+  const titleEl = document.getElementById('title')
+  const artistEl = document.getElementById('artist')
+  const whoEl = document.getElementById('who')
+  const badgeEl = document.getElementById('badge')
+  const progressFillEl = document.getElementById('progress-fill')
+  const nextBoxEl = document.getElementById('next-box')
+  const nextListEl = document.getElementById('next-list')
 
-  const params = new URLSearchParams(location.search)
-  const STYLES = ['default', 'compact', 'card', 'vinyl']
-  const style = STYLES.includes(params.get('style')) ? params.get('style') : 'default'
-  root.dataset.style = style
-  if (params.has('preview')) document.body.classList.add('preview')
-  // Inside the app's Overlay page: no "this is a preview" caption.
-  if (params.has('embedded')) document.body.classList.add('embedded')
-  // ?demo shows a sample song while nothing is playing, so a style can be
-  // judged from the app's Overlay page at any time.
-  const demo = params.has('demo')
-
+  let lastState = null
+  let fetchedAt = 0
   let lastTrackKey = ''
-  let lastPayload = ''
   let hideTimer = null
-  let popUpUntil = 0
 
-  // Fading out the instant a state blip arrives would flicker on stream, so
-  // hiding waits a beat while showing is immediate.
-  function setVisible(visible) {
-    if (visible) {
-      if (hideTimer !== null) {
-        clearTimeout(hideTimer)
-        hideTimer = null
-      }
-      root.classList.add('visible')
-      return
-    }
-    if (hideTimer === null && root.classList.contains('visible')) {
-      hideTimer = setTimeout(function () {
-        hideTimer = null
-        root.classList.remove('visible')
-      }, 2500)
-    }
+  function isSafeArtworkUrl(url) {
+    if (typeof url !== 'string' || !url) return false
+    return url.startsWith('https://') || url.startsWith('http://127.0.0.1:')
   }
 
-  function escapeHtml(value) {
-    return String(value == null ? '' : value)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-  }
-
-  function initials(text) {
-    const words = String(text || '').replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean)
-    return (words.slice(0, 2).map((word) => word[0]).join('') || '♪').toUpperCase()
-  }
-
-  // Starts the drift only when the text is wider than its box, at a speed
-  // that suits how far it has to travel.
-  function fit(el) {
-    const inner = el.firstElementChild
-    el.classList.remove('scrolling')
-    const overflow = inner.scrollWidth - el.clientWidth
-    if (overflow > 1) {
-      el.style.setProperty('--shift', -(overflow + 20) + 'px')
-      el.style.setProperty('--duration', Math.max(8, (overflow + 20) / 22) + 's')
-      el.classList.add('scrolling')
-    }
-  }
-
-  function setMarquee(el, html) {
-    const inner = el.firstElementChild
-    if (inner.innerHTML === html) return
-    inner.innerHTML = html
-    fit(el)
-  }
-
-  // The Card style is meant to be sized freely in OBS (it suits Starting
-  // Soon and BRB scenes): scale it to fill the source instead of cropping.
-  function fitStage() {
-    if (style !== 'card') return
-    stage.style.transform = 'none'
-    const width = root.offsetWidth
-    const height = root.offsetHeight
-    const scale = Math.min(window.innerWidth / width, window.innerHeight / height)
-    if (!Number.isFinite(scale) || scale <= 0) {
-      stage.style.transform = ''
-      return
-    }
-    // Centered in whatever box the source is given.
-    const x = (window.innerWidth - width * scale) / 2
-    const y = (window.innerHeight - height * scale) / 2
-    stage.style.transform = 'translate(' + x + 'px, ' + y + 'px) scale(' + scale + ')'
-  }
-  window.addEventListener('resize', fitStage)
-
-  // ---- Colors from the album art ----------------------------------------
-
-  // Picks the artwork's most vivid hue (weighted by how much of the cover it
-  // covers), then sets its lightness so text and bars stay readable on the
-  // dark card. Mostly grey covers get a neutral accent.
-  function paletteFrom(image) {
-    const size = 32
-    const canvas = document.createElement('canvas')
-    canvas.width = size
-    canvas.height = size
-    const context = canvas.getContext('2d', { willReadFrequently: true })
-    context.drawImage(image, 0, 0, size, size)
-    const pixels = context.getImageData(0, 0, size, size).data
-
-    const bins = new Array(36).fill(null).map(() => ({ weight: 0, saturation: 0, hueSum: 0 }))
-    let colorful = 0
-    for (let index = 0; index < pixels.length; index += 4) {
-      const r = pixels[index] / 255
-      const g = pixels[index + 1] / 255
-      const b = pixels[index + 2] / 255
-      const max = Math.max(r, g, b)
-      const min = Math.min(r, g, b)
-      const lightness = (max + min) / 2
-      const chroma = max - min
-      if (chroma < 0.08 || lightness < 0.1 || lightness > 0.94) continue
-      const saturation = chroma / (1 - Math.abs(2 * lightness - 1))
-      let hue
-      if (max === r) hue = ((g - b) / chroma) % 6
-      else if (max === g) hue = (b - r) / chroma + 2
-      else hue = (r - g) / chroma + 4
-      hue = (hue * 60 + 360) % 360
-      const weight = saturation * (1 - Math.abs(lightness - 0.5))
-      const bin = bins[Math.floor(hue / 10)]
-      bin.weight += weight
-      bin.saturation += saturation * weight
-      bin.hueSum += hue * weight
-      colorful += 1
-    }
-
-    if (colorful < (size * size) / 25) {
-      return { accent: 'hsl(30 12% 80%)', soft: 'hsl(30 6% 16%)', tint: 'hsl(30 6% 10% / 0.92)' }
-    }
-    let best = bins[0]
-    for (const bin of bins) if (bin.weight > best.weight) best = bin
-    const hue = Math.round(best.hueSum / best.weight)
-    const saturation = Math.min(90, Math.max(45, Math.round((best.saturation / best.weight) * 100)))
-    return {
-      accent: 'hsl(' + hue + ' ' + saturation + '% 66%)',
-      soft: 'hsl(' + hue + ' ' + Math.min(saturation, 40) + '% 18%)',
-      tint: 'hsl(' + hue + ' ' + Math.min(saturation, 35) + '% 10% / 0.92)',
-    }
-  }
-
-  let colorsFor = ''
-  function applyColors(url, enabled) {
-    const key = enabled ? url || '' : ''
-    if (key === colorsFor) return
-    colorsFor = key
-    if (!key) {
-      root.style.removeProperty('--accent')
-      root.style.removeProperty('--accent-soft')
-      root.style.removeProperty('--tint')
-      return
-    }
-    // A separate image with CORS on, so a server without it can't break the
-    // artwork that's on screen; Apple's artwork server allows it.
-    const probe = new Image()
-    probe.crossOrigin = 'anonymous'
-    probe.onload = function () {
-      if (colorsFor !== key) return
-      try {
-        const colors = paletteFrom(probe)
-        root.style.setProperty('--accent', colors.accent)
-        root.style.setProperty('--accent-soft', colors.soft)
-        root.style.setProperty('--tint', colors.tint)
-      } catch (_) {
-        // The image couldn't be read: keep the standard colors.
-      }
-    }
-    probe.src = url
-  }
-
-  // ---- Rendering -----------------------------------------------------------
-
-  function sampleArt() {
-    const canvas = document.createElement('canvas')
-    canvas.width = 120
-    canvas.height = 120
-    const context = canvas.getContext('2d')
-    context.fillStyle = '#1f3b5a'
-    context.fillRect(0, 0, 120, 120)
-    context.fillStyle = '#3f8fd6'
-    context.beginPath()
-    context.arc(78, 46, 34, 0, Math.PI * 2)
-    context.fill()
-    context.fillStyle = '#e4eef8'
-    context.fillRect(14, 84, 92, 8)
-    return canvas.toDataURL('image/png')
-  }
-
-  let demoArt = null
-  function demoState(state) {
-    demoArt = demoArt || sampleArt()
-    return Object.assign({}, state, {
-      playing: true,
-      paused: false,
-      title: 'Your song shows here',
-      artist: 'Artist',
-      artworkUrl: demoArt,
-      requestedBy: 'viewer',
-      requestedWithPoints: false,
-      positionMs: 64000,
-      durationMs: 200000,
-      queue: [
-        { title: 'Next request', artist: 'Another artist', requestedBy: 'someone' },
-        { title: 'And one more', artist: 'Band', requestedBy: 'chatter' },
-      ],
-    })
-  }
-
-  // Moves every progress display to `percent`; without animating when the
-  // song just changed (so it jumps back to the start instead of sliding).
-  function setProgress(percent, jump) {
-    const parts = [progressFill, barKnob, pillFill, ringFill, ringArm]
-    if (jump) parts.forEach((part) => (part.style.transition = 'none'))
-    progressFill.style.width = percent + '%'
-    pillFill.style.width = percent + '%'
-    barKnob.style.left = percent + '%'
-    ringFill.setAttribute('stroke-dasharray', (RING_LENGTH * percent) / 100 + ' ' + RING_LENGTH)
-    ringArm.style.transform = 'rotate(' + percent * 3.6 + 'deg)'
-    if (jump) {
-      void card.offsetWidth
-      parts.forEach((part) => (part.style.transition = ''))
-    }
+  function badgeInfo(state) {
+    if (state.source === 'pixgg') return { text: state.paidAmountLabel || 'PixGG', paid: true }
+    if (state.source === 'bits') return { text: state.paidAmountLabel || 'Bits', paid: true }
+    if (state.requestedWithPoints || state.source === 'channel-points') return { text: 'pontos', paid: false }
+    if (state.tier === 'sub-vip') return { text: 'Sub/VIP', paid: false }
+    return null
   }
 
   function render(state) {
-    if (demo && !(state.playing && state.title)) {
-      state = demoState(state)
-    }
-    const playing = !!state.playing && !!state.title
-    root.classList.toggle('is-paused', !!state.paused)
-    if (!playing) {
-      lastTrackKey = ''
-      setVisible(false)
-      return
+    lastState = state
+    fetchedAt = Date.now()
+
+    const shouldHide =
+      (!state.playing && (!state.queue || state.queue.length === 0)) ||
+      (state.paused && !state.showWhilePaused)
+
+    root.classList.toggle('is-paused', Boolean(state.paused))
+    if (shouldHide && !params.has('preview')) {
+      root.classList.add('is-hidden')
+    } else {
+      root.classList.remove('is-hidden')
     }
 
-    const trackKey = state.title + '|' + state.artist
-    const newTrack = trackKey !== lastTrackKey
-    if (newTrack) {
+    const trackKey = (state.title || '') + '|' + (state.artist || '')
+    if (trackKey && trackKey !== lastTrackKey) {
       lastTrackKey = trackKey
-      popUpUntil = state.popUpSeconds > 0 ? Date.now() + state.popUpSeconds * 1000 : 0
-      card.classList.remove('bump')
-      void card.offsetWidth
-      card.classList.add('bump')
-    }
-
-    const hiddenWhilePaused = state.paused && state.showWhilePaused === false
-    const poppedDown = state.popUpSeconds > 0 && Date.now() > popUpUntil
-    setVisible(!hiddenWhilePaused && !poppedDown)
-
-    labelText.textContent = state.paused ? 'Paused' : 'Now playing'
-
-    setMarquee(titleEl, escapeHtml(state.title))
-    let sub = escapeHtml(state.artist)
-    if (state.requestedBy) {
-      sub +=
-        ' <span class="sep">·</span> requested by <span class="who">@' + escapeHtml(state.requestedBy) + '</span>' +
-        (state.requestedWithPoints ? '<span class="points">points</span>' : '')
-    }
-    setMarquee(subEl, sub)
-    // Compact: the title as Apple writes it, in bold, then the artist in
-    // capitals. No requester; there's no room.
-    setMarquee(
-      pillEl,
-      '<span class="pill-title">' + escapeHtml(state.title) + '</span>' +
-        (state.artist ? '<span class="pill-artist">' + escapeHtml(state.artist) + '</span>' : ''),
-    )
-
-    for (const art of arts) {
-      if (state.artworkUrl) {
-        if (art.getAttribute('src') !== state.artworkUrl) art.setAttribute('src', state.artworkUrl)
-        art.hidden = false
-      } else {
-        art.hidden = true
-        art.removeAttribute('src')
+      if (hideTimer) clearTimeout(hideTimer)
+      if (state.popUpSeconds > 0 && !params.has('preview')) {
+        hideTimer = setTimeout(() => root.classList.add('is-hidden'), state.popUpSeconds * 1000)
       }
     }
-    for (const fallback of fallbacks) {
-      fallback.hidden = !!state.artworkUrl
-      fallback.textContent = initials(state.title)
-    }
-    if (state.artworkUrl) {
-      backdrop.style.setProperty('--art-url', 'url("' + state.artworkUrl.replace(/"/g, '%22') + '")')
-    } else {
-      backdrop.style.removeProperty('--art-url')
-    }
-    applyColors(state.artworkUrl, state.artColors !== false)
 
-    if (state.durationMs && state.positionMs != null) {
-      progress.hidden = false
-      setProgress(Math.min(100, (state.positionMs / state.durationMs) * 100), newTrack)
-    } else {
-      progress.hidden = true
-      setProgress(0, true)
-    }
+    labelTextEl.textContent = state.paused ? 'PAUSADO' : 'TOCANDO AGORA'
+    hintEl.textContent = state.hint ? '· ' + state.hint : ''
 
-    const queue = Array.isArray(state.queue) ? state.queue : []
-    if (state.showQueue && queue.length > 0) {
-      nextItems.innerHTML = queue
-        .map(function (item, index) {
-          const artist = item.artist ? ' <span>— ' + escapeHtml(item.artist) + '</span>' : ''
-          const who = item.requestedBy ? '<span class="next-who">@' + escapeHtml(item.requestedBy) + '</span>' : ''
-          return (
-            '<div class="next-item"><span class="next-num">' + (index + 1) + '</span>' +
-            '<span class="next-song">' + escapeHtml(item.title) + artist + '</span>' + who + '</div>'
-          )
-        })
-        .join('')
-      nextEl.hidden = false
+    if (state.playing && state.title) {
+      titleEl.textContent = state.title
+      artistEl.textContent = state.artist || ''
+      if (state.requestedBy) {
+        whoEl.textContent = '· pedido por @' + state.requestedBy
+        whoEl.style.display = ''
+      } else {
+        whoEl.style.display = 'none'
+      }
+      const badge = badgeInfo(state)
+      if (badge) {
+        badgeEl.textContent = badge.text
+        badgeEl.className = badge.paid ? 'badge paid' : 'badge'
+        badgeEl.style.display = ''
+      } else {
+        badgeEl.style.display = 'none'
+      }
+      if (isSafeArtworkUrl(state.artworkUrl)) {
+        if (artEl.src !== state.artworkUrl) {
+          artEl.src = state.artworkUrl
+        }
+        artEl.style.display = 'block'
+        artFallbackEl.style.display = 'none'
+      } else {
+        artEl.style.display = 'none'
+        artFallbackEl.style.display = 'flex'
+      }
     } else {
-      nextEl.hidden = true
-    }
-
-    if (state.hint) {
-      hintEl.textContent = state.hint
-      hintEl.hidden = false
-    } else {
-      hintEl.hidden = true
+      titleEl.textContent = 'Nada tocando no momento'
+      artistEl.textContent = state.requestsOpen ? 'Peça uma música no chat!' : 'Pedidos fechados'
+      whoEl.style.display = 'none'
+      badgeEl.style.display = 'none'
+      artEl.style.display = 'none'
+      artFallbackEl.style.display = 'flex'
     }
 
-    fitStage()
+    // Queue ("A SEGUIR") — strictly built with DOM nodes + textContent (zero innerHTML)
+    nextBoxEl.style.display = state.showQueue === false ? 'none' : ''
+    while (nextListEl.firstChild) nextListEl.removeChild(nextListEl.firstChild)
+
+    const items = Array.isArray(state.queue) ? state.queue.slice(0, 3) : []
+    if (items.length === 0) {
+      const li = document.createElement('li')
+      li.className = 'next-empty'
+      li.textContent = state.requestsOpen
+        ? 'Sem pedidos na fila — use !sr no chat.'
+        : 'Pedidos fechados no momento.'
+      nextListEl.appendChild(li)
+    } else {
+      items.forEach((item, idx) => {
+        const li = document.createElement('li')
+        li.className = 'next-item'
+
+        const num = document.createElement('span')
+        num.className = 'next-idx'
+        num.textContent = String(idx + 1)
+
+        const trackSpan = document.createElement('span')
+        trackSpan.className = 'next-track'
+        trackSpan.textContent = item.title || ''
+        if (item.artist) {
+          const sep = document.createElement('span')
+          sep.className = 'next-artist'
+          sep.textContent = ' — ' + item.artist
+          trackSpan.appendChild(sep)
+        }
+
+        const whoSpan = document.createElement('span')
+        whoSpan.className = 'next-who'
+        whoSpan.textContent = item.requestedBy ? '@' + item.requestedBy : ''
+
+        li.appendChild(num)
+        li.appendChild(trackSpan)
+        li.appendChild(whoSpan)
+        nextListEl.appendChild(li)
+      })
+    }
+
+    tickProgress()
+  }
+
+  function tickProgress() {
+    if (!lastState || !lastState.playing || !lastState.durationMs || lastState.durationMs <= 0) {
+      progressFillEl.style.width = '0%'
+      return
+    }
+    const elapsed = lastState.paused ? 0 : Math.max(0, Date.now() - fetchedAt)
+    const pos = Math.min(lastState.durationMs, (lastState.positionMs || 0) + elapsed)
+    const pct = Math.max(0, Math.min(100, (pos / lastState.durationMs) * 100))
+    progressFillEl.style.width = pct.toFixed(2) + '%'
   }
 
   async function poll() {
     try {
-      const response = await fetch('/state', { cache: 'no-store' })
-      const text = await response.text()
-      // Skip the DOM work when nothing changed, unless a pop-up is due to
-      // end (that depends on the clock, not the state).
-      const popUpDue = popUpUntil > 0 && Date.now() > popUpUntil && root.classList.contains('visible')
-      if (text !== lastPayload || popUpDue) {
-        lastPayload = text
-        render(JSON.parse(text))
+      const response = await fetch('/state.json', { cache: 'no-store' })
+      if (response.ok) {
+        const data = await response.json()
+        render(data)
       }
     } catch (_) {
-      // App closed or restarting: keep the last frame and retry.
+      /* retry next second */
     }
-  }
-
-  // Text widths change once the fonts arrive.
-  if (document.fonts && document.fonts.ready) {
-    document.fonts.ready.then(function () {
-      fit(titleEl)
-      fit(subEl)
-      fit(pillEl)
-      fitStage()
-    })
   }
 
   poll()
   setInterval(poll, 1000)
-})();
+  setInterval(tickProgress, 400)
+})()
 </script>
 </body>
 </html>

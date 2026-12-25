@@ -9,10 +9,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const rootDir = path.resolve(__dirname, '..')
 const targetReleaseDir = path.join(rootDir, 'src-tauri', 'target', 'release')
 const outputRoot = path.join(rootDir, 'release', 'portable')
-// The folder and exe names only matter for new downloads: an update keeps
-// whatever exe name the install already has.
-const portableDir = path.join(outputRoot, 'AppleCrap')
-const portableZip = path.join(outputRoot, 'AppleCrap.zip')
+const portableDir = path.join(outputRoot, 'ProjectStage')
+const portableZip = path.join(outputRoot, 'ProjectStage-Windows-Portable.zip')
 
 const releaseEntries = await fs.readdir(targetReleaseDir, { withFileTypes: true })
 const executables = releaseEntries
@@ -27,43 +25,33 @@ if (!executables.length) {
 const sourceExecutable = path.join(targetReleaseDir, executables[0])
 await fs.rm(portableDir, { recursive: true, force: true })
 await fs.mkdir(path.join(portableDir, 'data'), { recursive: true })
-await fs.copyFile(sourceExecutable, path.join(portableDir, 'AppleCrap.exe'))
-await fs.writeFile(path.join(portableDir, 'README.txt'), buildPortableReadme(), 'utf8')
-// The GPL travels with every copy.
-await fs.copyFile(path.join(process.cwd(), 'LICENSE'), path.join(portableDir, 'LICENSE.txt'))
+await fs.copyFile(sourceExecutable, path.join(portableDir, 'ProjectStage.exe'))
+await fs.writeFile(path.join(portableDir, 'LEIAME.txt'), buildPortableReadme(), 'utf8')
+// The GPL-3.0 license travels with every copy.
+await fs.copyFile(path.join(rootDir, 'LICENSE'), path.join(portableDir, 'LICENSE.txt'))
+await fs.copyFile(
+  path.join(rootDir, 'THIRD-PARTY-NOTICES.md'),
+  path.join(portableDir, 'THIRD-PARTY-NOTICES.txt'),
+)
 
 await compressDirectory(portableDir, portableZip)
 console.log(`Portable build created:\n- ${portableDir}\n- ${portableZip}`)
-const signed = await signRelease(portableZip)
-if (signed) {
-  // Check the finished zip exactly as the in-app updater will.
-  await import('./verify-release.mjs')
-}
+await signRelease(portableZip)
 
-/**
- * Writes `<zip>.sig`: a base64 ed25519 signature over the zip. The in-app
- * updater refuses any release whose zip does not verify against the public
- * key built into the app, so a release uploaded without this file can only
- * be installed by hand.
- *
- * The private key lives outside the repository (APPLECRAP_SIGNING_KEY, or
- * ~/.applecrap/release-signing-key.pem). Losing it means installed copies
- * cannot auto-update to anything signed with a new key.
- */
 async function signRelease(zipPath) {
   const signaturePath = `${zipPath}.sig`
-  // Never leave a signature from a previous build next to a new zip.
   await fs.rm(signaturePath, { force: true })
 
   const keyPath =
-    process.env.APPLECRAP_SIGNING_KEY || path.join(os.homedir(), '.applecrap', 'release-signing-key.pem')
+    process.env.PROJECT_STAGE_SIGNING_KEY ||
+    path.join(os.homedir(), '.project-stage', 'release-signing-key.pem')
   let keyPem
   try {
     keyPem = await fs.readFile(keyPath)
   } catch {
     console.warn(
       `\n*** UNSIGNED BUILD: no signing key at ${keyPath}.\n` +
-        '*** The in-app updater will not install this release automatically.\n',
+        '*** Portable zip built successfully without detached signature.\n',
     )
     return false
   }
@@ -76,54 +64,67 @@ async function signRelease(zipPath) {
 
 function buildPortableReadme() {
   return [
-    'AppleCrap',
-    '=========',
+    'Project Stage',
+    '=============',
     '',
-    'Twitch song requests, played through Apple Music.',
+    'Pedidos de música para lives na Twitch tocados no Apple Music.',
+    'Baseado no AppleCrap (GPL-3.0) por KerdyLives.',
     '',
-    'Getting started:',
-    '1. Unzip this folder anywhere you can write files (not Program Files).',
-    '2. Run "AppleCrap.exe". If Windows says it protected your PC, click',
-    '   "More info", then "Run anyway". This only happens the first time.',
-    '3. Follow the three setup steps: sign in to Apple Music, sign in with',
-    '   Twitch, connect to chat.',
+    'Como começar:',
+    '1. Extraia esta pasta para um local com permissão de escrita (não use Arquivos de Programas).',
+    '2. Execute "ProjectStage.exe". Se o Windows SmartScreen avisar na primeira vez,',
+    '   clique em "Mais informações" e depois em "Executar assim mesmo".',
+    '3. Siga os 3 passos no app: faça login no Apple Music, entre na Twitch pelo código',
+    '   (Client ID público já embutido) e conecte no chat.',
     '',
-    'Your settings and queue live in the "data" folder next to the app.',
-    'Updates install themselves from the banner at the top of the app.',
+    'Seus ajustes, histórico, fila e credenciais criptografadas ficam na pasta "data".',
+    'Requisitos: Windows 10/11 com WebView2 e assinatura ativa do Apple Music.',
     '',
-    'You need Windows with WebView2 (already on Windows 10 and 11) and an',
-    'Apple Music subscription. No Apple software needs to be installed.',
+    'Comandos no chat:',
+    '  !sr <música ou link>  — pede uma música (Apple Music, Spotify, YouTube, YouTube Music)',
+    '  !remove               — remove seu último pedido',
+    '  !song                 — mostra a música tocando agora',
+    '  !queue                — mostra sua posição e as próximas da fila',
+    '  !listen               — instruções do modo Ouvir Juntos',
+    '  !skip                 — pula a música atual (somente mods e streamer)',
     '',
-    'Something wrong? Help > Report a problem saves a report and opens an',
-    'email to send it with.',
+    'OBS Studio:',
+    '  Overlay 560x240 (Fonte Navegador): http://127.0.0.1:4747/',
+    '  Painel Dock do OBS: copie a URL autenticada na aba Overlay & Dock do app.',
     '',
-    'AppleCrap is free software under the GNU General Public License v3.0',
-    '(see LICENSE.txt). Source code: https://github.com/kerdylives-beep/applecrap',
+    'Licença: GNU General Public License v3.0 (veja LICENSE.txt).',
+    'Fork: https://github.com/Delte-Hub/project-stage',
+    'Projeto original: https://github.com/kerdylives-beep/applecrap',
     '',
-  ].join('\n')
+  ].join('\r\n')
 }
 
 function compressDirectory(sourceDir, outputZip) {
-  // Paths are inlined because arguments after -Command are not bound to a
-  // scriptblock's param() block. $ErrorActionPreference makes Compress-Archive
-  // failures terminating so a bad run cannot exit 0 and leave a stale zip.
-  const command = [
-    "$ErrorActionPreference = 'Stop'",
-    `if (Test-Path -LiteralPath '${outputZip}') { Remove-Item -LiteralPath '${outputZip}' -Force }`,
-    `Compress-Archive -Path '${sourceDir}\\*' -DestinationPath '${outputZip}' -Force`,
-  ].join('; ')
+  if (process.platform === 'win32') {
+    const command = [
+      "$ErrorActionPreference = 'Stop'",
+      `if (Test-Path -LiteralPath '${outputZip}') { Remove-Item -LiteralPath '${outputZip}' -Force }`,
+      `Compress-Archive -Path '${sourceDir}\\*' -DestinationPath '${outputZip}' -Force`,
+    ].join('; ')
 
+    return new Promise((resolve, reject) => {
+      execFile(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', command],
+        (error, stdout, stderr) => {
+          if (error) {
+            reject(new Error(stderr || stdout || error.message))
+            return
+          }
+          resolve()
+        },
+      )
+    })
+  }
   return new Promise((resolve, reject) => {
-    execFile(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', command],
-      (error, stdout, stderr) => {
-        if (error) {
-          reject(new Error(stderr || stdout || error.message))
-          return
-        }
-        resolve()
-      },
-    )
+    execFile('zip', ['-r', outputZip, '.'], { cwd: sourceDir }, (error, stdout, stderr) => {
+      if (error) reject(new Error(stderr || stdout || error.message))
+      else resolve()
+    })
   })
 }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-retrospective"
+description = "Enables the get_retrospective command without any pre-configured scope."
+commands.allow = ["get_retrospective"]
+
+[[permission]]
+identifier = "deny-get-retrospective"
+description = "Denies the get_retrospective command without any pre-configured scope."
+commands.deny = ["get_retrospective"]

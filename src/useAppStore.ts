@@ -1,18 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { APP_NAME, DEFAULT_CHANNEL, DEFAULT_REQUEST_COMMAND } from './branding'
 import {
+  approvePaidRequest as approvePaidRequestCommand,
   approveRequest,
   beginTwitchSignIn,
   bindAppEvents,
+  blockArtist as blockArtistCommand,
+  blockTrack as blockTrackCommand,
   bootstrapApp,
   cancelTwitchSignIn,
   checkForUpdates as checkForUpdatesCommand,
   clearQueue,
   connectBot,
   dismissAlert as dismissAlertCommand,
+  dismissPaidRequest as dismissPaidRequestCommand,
   dispatchNextRequest,
   disconnectBot,
   enqueueManualRequest,
   exportDiagnostics,
+  getControlToken as getControlTokenCommand,
   importLegacyState,
   installUpdate as installUpdateCommand,
   listenSetOffset,
@@ -21,14 +27,19 @@ import {
   openOverlayPreview as openOverlayPreviewCommand,
   openTwitchSignInPage,
   playerControl as playerControlCommand,
+  regenerateControlToken as regenerateControlTokenCommand,
   removeRequest,
   reportProblem as reportProblemCommand,
   revealDataFolder,
+  savePixggWidgetUrl as savePixggWidgetUrlCommand,
   saveSettings,
   searchAppleMusic,
   sendRequestToManualReview,
+  setRequestsOpen as setRequestsOpenCommand,
   showPlayer as showPlayerCommand,
   signOutTwitch,
+  unblockArtist as unblockArtistCommand,
+  unblockTrack as unblockTrackCommand,
   type PlayerOp,
 } from './tauri'
 import type {
@@ -42,16 +53,11 @@ import type {
   TrackMatch,
   ViewKey,
 } from './types'
-import { buildDebugSummary, buildFeedbackMailto } from './utils'
+import { buildDebugSummary } from './utils'
 
 const MAX_VISIBLE_LOGS = 80
-// Settings save this long after the last edit.
 const AUTOSAVE_DELAY_MS = 700
 
-/**
- * Keeps the previous `logs` array when a new snapshot carries the same log
- * lines, so memoized log views skip re-rendering on unrelated state changes.
- */
 function withStableLogs(current: AppState | null, next: AppState): AppState {
   if (
     current &&
@@ -65,23 +71,29 @@ function withStableLogs(current: AppState | null, next: AppState): AppState {
 
 const defaultSettings: AppSettings = {
   twitch: {
-    channel: '',
+    channel: DEFAULT_CHANNEL,
     botUsername: '',
     oauthToken: '',
-    requestCommand: '!request',
+    requestCommand: DEFAULT_REQUEST_COMMAND,
+    clientIdOverride: '',
     autoConnect: false,
     announceSongs: false,
     announceInBotChannel: false,
   },
   requestLimits: {
     maxQueueSize: 25,
-    maxPerUser: 2,
+    maxPerUser: 3,
+    maxPerUserSubVip: 6,
+    paidExtraSlots: 1,
+    requestsOpen: true,
     allowDuplicates: false,
     allowLinks: true,
     maxTrackMinutes: 10,
   },
   appleMusic: {
-    storefront: 'us',
+    storefront: 'br',
+    saveToPlaylist: true,
+    playlistName: 'Pedidos da Live',
   },
   player: {
     autoQueue: true,
@@ -94,26 +106,36 @@ const defaultSettings: AppSettings = {
     showQueue: true,
     queueCount: 3,
     showHint: true,
-    artColors: true,
+    artColors: false,
     showWhilePaused: true,
     popUpSeconds: 0,
   },
   channelPoints: {
     enabled: false,
-    title: 'Request a song',
+    title: 'Pedir música',
     cost: 500,
     pointsOnly: false,
+  },
+  moderation: {
+    blockExplicit: false,
+    blockedArtists: [],
+    blockedTracks: [],
+  },
+  paid: {
+    pixggEnabled: true,
+    minPixBrl: 5.0,
+    bitsEnabled: true,
+    minBits: 100,
   },
 }
 
 export type SaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error'
 
 function errorMessage(error: unknown) {
-  // Tauri commands reject with the backend's message as a plain string.
   if (typeof error === 'string' && error) {
     return error
   }
-  return error instanceof Error ? error.message : 'The action failed.'
+  return error instanceof Error ? error.message : 'A ação falhou.'
 }
 
 export function useAppStore() {
@@ -125,29 +147,31 @@ export function useAppStore() {
   const [reviewId, setReviewId] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState<SearchResult | null>(null)
-  const [notice, setNotice] = useState('Starting AppleCrap...')
+  const [notice, setNotice] = useState(`Iniciando ${APP_NAME}...`)
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle')
   const hydratedDraft = useRef(false)
   const refreshPromise = useRef<Promise<AppState> | null>(null)
-  // Bumped on every edit; a save only writes the server's copy back into the
-  // draft when nothing was typed while it was in flight.
   const draftRevision = useRef(0)
   const savedRevision = useRef(0)
 
+  // Background `stateChanged` updates NEVER clobber settingsDraft once hydrated.
   const syncState = useCallback((nextState: AppState) => {
     setState((current) => withStableLogs(current, nextState))
     if (!hydratedDraft.current) {
       setSettingsDraft(nextState.settings)
       hydratedDraft.current = true
-    } else if (nextState.settings.twitch.channel) {
-      // Signing in as the broadcaster fills in an empty channel; carry that
-      // into the draft so the next save doesn't blank it again.
-      setSettingsDraft((current) =>
-        current.twitch.channel.trim()
-          ? current
-          : { ...current, twitch: { ...current.twitch, channel: nextState.settings.twitch.channel } },
-      )
+    } else if (draftRevision.current === savedRevision.current) {
+      // Only sync backend-driven fields (like blocked lists or requestsOpen toggle from Dock/StreamDeck)
+      // when there are zero pending user edits in the form.
+      setSettingsDraft((current) => ({
+        ...current,
+        requestLimits: {
+          ...current.requestLimits,
+          requestsOpen: nextState.settings.requestLimits.requestsOpen,
+        },
+        moderation: nextState.settings.moderation,
+      }))
     }
   }, [])
 
@@ -175,7 +199,7 @@ export function useAppStore() {
         const nextState = await bootstrapApp()
         syncState(nextState)
         if (!silent) {
-          setNotice(nextState.storage.warning ?? 'Ready.')
+          setNotice(nextState.storage.warning ?? 'Pronto.')
         }
         return nextState
       })()
@@ -201,8 +225,6 @@ export function useAppStore() {
       }
     }
 
-    // No polling timer: the backend pushes `stateChanged` on every mutation.
-    // Focus/visibility refreshes stay as a catch-up for missed events.
     window.addEventListener('focus', refreshSilently)
     document.addEventListener('visibilitychange', handleVisibilityChange)
 
@@ -233,7 +255,6 @@ export function useAppStore() {
   const featuredRequest = queue[0] ?? null
   const reviewRequest = queue.find((item) => item.id === reviewId) ?? null
 
-  // The request being reviewed went away (removed, or matched elsewhere).
   useEffect(() => {
     if (reviewId && state && !state.queue.some((item) => item.id === reviewId)) {
       setReviewId(null)
@@ -268,7 +289,7 @@ export function useAppStore() {
     hydratedDraft.current = true
   }
 
-  // --- Settings -------------------------------------------------------------
+  // --- Settings (shielded draft + autosave + explicit saveNow) --------------
 
   const updateDraft = <K extends keyof AppSettings>(section: K, patch: Partial<AppSettings[K]>) => {
     draftRevision.current += 1
@@ -293,6 +314,7 @@ export function useAppStore() {
         setSettingsDraft(nextState.settings)
         setSaveStatus('saved')
       }
+      setNotice('Ajustes salvos.')
       return nextState
     } catch (error) {
       setSaveStatus('error')
@@ -301,7 +323,8 @@ export function useAppStore() {
     }
   }, [])
 
-  // Autosave: a moment after the last edit.
+  const flushSettings = () => saveNow(settingsDraft)
+
   useEffect(() => {
     if (draftRevision.current === savedRevision.current || saveStatus !== 'pending') {
       return
@@ -326,26 +349,95 @@ export function useAppStore() {
   }
 
   const setAutoQueueEnabled = (enabled: boolean) =>
-    saveSetting('player', { autoQueue: enabled }, enabled ? 'Auto-queue is on.' : 'Auto-queue paused.')
+    saveSetting('player', { autoQueue: enabled }, enabled ? 'Envio automático ativado.' : 'Envio automático pausado.')
 
   const setAudioOutputDevice = (deviceId: string) =>
     saveSetting(
       'player',
       { audioOutputDevice: deviceId },
-      deviceId ? 'Player audio routed to the selected device.' : 'Player audio routed to the system default.',
+      deviceId ? 'Áudio direcionado ao dispositivo escolhido.' : 'Áudio direcionado à saída padrão do Windows.',
     )
 
   const setMediaKeysEnabled = (enabled: boolean) =>
     saveSetting(
       'player',
       { mediaKeys: enabled },
-      enabled ? 'Media keys control AppleCrap while a track is loaded.' : 'Media keys left to other apps.',
+      enabled ? `Teclas de mídia controlam o ${APP_NAME} com música carregada.` : 'Teclas de mídia liberadas para outros apps.',
     )
+
+  // --- Paid Requests & PixGG ------------------------------------------------
+
+  const savePixggUrl = async (url: string) => {
+    const nextState = await runAction('save-pixgg-url', () => savePixggWidgetUrlCommand(url))
+    if (nextState) {
+      adoptState(nextState)
+      setNotice(url.trim() ? 'URL do widget PixGG salva com segurança.' : 'URL do widget PixGG removida.')
+      return true
+    }
+    return false
+  }
+
+  const approvePaid = async (id: string) => {
+    const nextState = await runAction('approve-paid', () => approvePaidRequestCommand(id))
+    if (nextState) {
+      adoptState(nextState)
+      setNotice('Pedido pago adicionado furando a fila.')
+    }
+  }
+
+  const dismissPaid = async (id: string) => {
+    const nextState = await runAction('dismiss-paid', () => dismissPaidRequestCommand(id))
+    if (nextState) {
+      adoptState(nextState)
+      setNotice('Pedido pago dispensado.')
+    }
+  }
+
+  // --- Moderation & Open/Close ----------------------------------------------
+
+  const toggleRequestsOpen = async (open: boolean) => {
+    const nextState = await runAction('toggle-requests', () => setRequestsOpenCommand(open))
+    if (nextState) {
+      adoptState(nextState)
+      setNotice(open ? 'Pedidos abertos no chat.' : 'Pedidos fechados no chat.')
+    }
+  }
+
+  const blockTrack = async (id: string | null, title: string, artist: string) => {
+    const nextState = await runAction('block-track', () => blockTrackCommand(id, title, artist))
+    if (nextState) {
+      adoptState(nextState)
+      setNotice(`Música bloqueada: ${title}.`)
+    }
+  }
+
+  const unblockTrack = async (index: number) => {
+    const nextState = await runAction('unblock-track', () => unblockTrackCommand(index))
+    if (nextState) {
+      adoptState(nextState)
+      setNotice('Música desbloqueada.')
+    }
+  }
+
+  const blockArtist = async (artist: string) => {
+    const nextState = await runAction('block-artist', () => blockArtistCommand(artist))
+    if (nextState) {
+      adoptState(nextState)
+      setNotice(`Artista bloqueado: ${artist}.`)
+    }
+  }
+
+  const unblockArtist = async (artist: string) => {
+    const nextState = await runAction('unblock-artist', () => unblockArtistCommand(artist))
+    if (nextState) {
+      adoptState(nextState)
+      setNotice(`Artista desbloqueado: ${artist}.`)
+    }
+  }
 
   // --- Twitch ---------------------------------------------------------------
 
   const startBot = async () => {
-    // Pending edits (a new channel name, say) must land before connecting.
     if (draftRevision.current !== savedRevision.current) {
       const saved = await saveNow(settingsDraft)
       if (!saved) {
@@ -355,7 +447,7 @@ export function useAppStore() {
     const nextState = await runAction('connect-bot', connectBot)
     if (nextState) {
       adoptState(nextState)
-      setNotice(nextState.botStatus.detail || 'Connecting to Twitch chat.')
+      setNotice(nextState.botStatus.detail || 'Conectando ao chat da Twitch...')
     }
   }
 
@@ -363,16 +455,18 @@ export function useAppStore() {
     const nextState = await runAction('disconnect-bot', disconnectBot)
     if (nextState) {
       adoptState(nextState)
-      setNotice('Chat disconnected.')
+      setNotice('Chat desconectado.')
     }
   }
 
   const startTwitchSignIn = async (slot: AuthSlot) => {
+    if (draftRevision.current !== savedRevision.current) {
+      await saveNow(settingsDraft)
+    }
     const nextState = await runAction('twitch-sign-in', () => beginTwitchSignIn(slot))
     if (nextState) {
       adoptState(nextState)
-      setNotice('Enter the code on Twitch to finish signing in.')
-      // Save a click: open the activation page straight away.
+      setNotice('Digite o código exibido em twitch.tv/activate para concluir o login.')
       const opened = await openTwitchSignInPage().catch(() => null)
       if (opened && !opened.ok) {
         setNotice(opened.message)
@@ -391,7 +485,7 @@ export function useAppStore() {
     const nextState = await runAction('twitch-cancel-sign-in', cancelTwitchSignIn)
     if (nextState) {
       adoptState(nextState)
-      setNotice('Sign-in cancelled.')
+      setNotice('Login cancelado.')
     }
   }
 
@@ -399,7 +493,7 @@ export function useAppStore() {
     const nextState = await runAction('twitch-sign-out', () => signOutTwitch(slot))
     if (nextState) {
       adoptState(nextState)
-      setNotice('Signed out of Twitch.')
+      setNotice('Conta da Twitch desconectada.')
     }
   }
 
@@ -408,7 +502,7 @@ export function useAppStore() {
   const submitManualRequest = async () => {
     const query = manualQuery.trim()
     if (!query) {
-      setNotice('Type a song name first.')
+      setNotice('Digite o nome da música ou cole um link primeiro.')
       return
     }
 
@@ -433,12 +527,10 @@ export function useAppStore() {
     const nextState = await runAction('remove-request', () => removeRequest(id))
     if (nextState) {
       adoptState(nextState)
-      setNotice('Request removed.')
+      setNotice('Pedido removido.')
     }
   }
 
-  // A stable identity for list rows: the handler itself is recreated every
-  // render, so rows call through a ref that always points at the latest one.
   const removeQueueItemRef = useRef(removeQueueItem)
   removeQueueItemRef.current = removeQueueItem
   const removeQueueItemById = useCallback((id: string) => {
@@ -449,7 +541,7 @@ export function useAppStore() {
     const nextState = await runAction('clear-queue', clearQueue)
     if (nextState) {
       adoptState(nextState)
-      setNotice('Queue cleared.')
+      setNotice('Fila limpa.')
     }
   }
 
@@ -464,8 +556,8 @@ export function useAppStore() {
       setSearchResults(result)
       setNotice(
         result.matches.length
-          ? `Found ${result.matches.length} match(es) on Apple Music.`
-          : 'Apple Music found nothing for that. Try different words.',
+          ? `${result.matches.length} resultado(s) encontrado(s) no Apple Music.`
+          : 'Nenhuma faixa encontrada no Apple Music. Tente outros termos.',
       )
     }
   }
@@ -477,7 +569,6 @@ export function useAppStore() {
     void searchFor(item.query)
   }
 
-  // Stable for memoized rows, like removeQueueItemById.
   const queueRef = useRef(queue)
   queueRef.current = queue
   const startReviewRef = useRef(startReview)
@@ -501,7 +592,7 @@ export function useAppStore() {
     if (nextState) {
       adoptState(nextState)
       closeReview()
-      setNotice(`Matched to "${track.title}".`)
+      setNotice(`Faixa selecionada: "${track.title}".`)
     }
   }
 
@@ -509,7 +600,7 @@ export function useAppStore() {
     const nextState = await runAction('dispatch-next', dispatchNextRequest)
     if (nextState) {
       adoptState(nextState)
-      setNotice('Sent the next request to the player.')
+      setNotice('Próximo pedido enviado ao player.')
     }
   }
 
@@ -517,7 +608,7 @@ export function useAppStore() {
     const nextState = await runAction('manual-review', () => sendRequestToManualReview(id))
     if (nextState) {
       adoptState(nextState)
-      setNotice('Request moved to review.')
+      setNotice('Pedido enviado para revisão manual.')
     }
   }
 
@@ -550,7 +641,6 @@ export function useAppStore() {
     }
   }
 
-  // Not a busy action: it runs while the slider moves.
   const setListenOffset = async (offsetMs: number) => {
     try {
       adoptState(await listenSetOffset(offsetMs))
@@ -559,7 +649,7 @@ export function useAppStore() {
     }
   }
 
-  // --- Help, alerts, updates --------------------------------------------------
+  // --- Help, alerts, updates ------------------------------------------------
 
   const dismissAlert = async (id: string) => {
     const nextState = await runAction('dismiss-alert', () => dismissAlertCommand(id))
@@ -569,9 +659,6 @@ export function useAppStore() {
   }
 
   const reportProblem = async (alertId?: string) => {
-    if (!state) {
-      return
-    }
     const result = await runAction('report-problem', reportProblemCommand)
     if (!result) {
       return
@@ -580,13 +667,7 @@ export function useAppStore() {
       setNotice(result.message)
       return
     }
-    try {
-      window.open(buildFeedbackMailto(state, result.message), '_blank')
-      setNotice('Report saved and shown in Explorer. Attach it to the email that just opened.')
-    } catch (error) {
-      console.error(error)
-      setNotice(`Report saved to ${result.message}. Email it to kerdylives@gmail.com.`)
-    }
+    setNotice(`Relatório salvo em ${result.message}.`)
     if (alertId) {
       await dismissAlert(alertId)
     }
@@ -598,9 +679,9 @@ export function useAppStore() {
     }
     try {
       await navigator.clipboard.writeText(buildDebugSummary(state))
-      setNotice('Summary copied.')
+      setNotice('Resumo de diagnóstico copiado.')
     } catch {
-      setNotice("Couldn't reach the clipboard.")
+      setNotice('Não consegui acessar a área de transferência.')
     }
   }
 
@@ -632,7 +713,11 @@ export function useAppStore() {
     const nextState = await runAction('check-updates', checkForUpdatesCommand)
     if (nextState) {
       adoptState(nextState)
-      setNotice(nextState.update ? `Version ${nextState.update.version} is available.` : "You're on the latest version.")
+      setNotice(
+        nextState.update
+          ? `Nova versão ${nextState.update.version} disponível.`
+          : 'Você já está na versão mais recente.',
+      )
     }
   }
 
@@ -650,35 +735,54 @@ export function useAppStore() {
     }
   }
 
+  const getControlToken = useCallback(async () => {
+    try {
+      return await getControlTokenCommand()
+    } catch {
+      return ''
+    }
+  }, [])
+
+  const regenerateControlToken = async () => {
+    const fresh = await runAction('regen-token', regenerateControlTokenCommand)
+    if (fresh) {
+      setNotice('Novo token local gerado. Atualize o Dock do OBS e o Stream Deck.')
+    }
+    return fresh ?? ''
+  }
+
   return {
     state,
     settingsDraft,
-    updateDraft,
-    saveStatus,
     view,
     setView,
-    featuredRequest,
     manualUser,
     setManualUser,
     manualQuery,
     setManualQuery,
+    reviewId,
     reviewRequest,
     searchQuery,
     setSearchQuery,
     searchResults,
-    searchFor,
-    startReview,
-    reviewRequestById,
-    closeReview,
-    approveReviewedRequest,
-    sendToReview,
     notice,
     setNotice,
     busyAction,
+    saveStatus,
+    featuredRequest,
+    updateDraft,
+    flushSettings,
     setAutoQueueEnabled,
     setAudioOutputDevice,
     setMediaKeysEnabled,
-    openOverlayPreview,
+    savePixggUrl,
+    approvePaid,
+    dismissPaid,
+    toggleRequestsOpen,
+    blockTrack,
+    unblockTrack,
+    blockArtist,
+    unblockArtist,
     startBot,
     stopBot,
     startTwitchSignIn,
@@ -686,9 +790,16 @@ export function useAppStore() {
     abortTwitchSignIn,
     signOutOfTwitch,
     submitManualRequest,
+    removeQueueItem,
     removeQueueItemById,
     wipeQueue,
+    searchFor,
+    startReview,
+    reviewRequestById,
+    closeReview,
+    approveReviewedRequest,
     dispatchFeaturedRequest,
+    sendToReview,
     playerControl,
     showPlayer,
     startListening,
@@ -702,6 +813,9 @@ export function useAppStore() {
     importLegacy,
     checkForUpdates,
     installUpdate,
+    openOverlayPreview,
+    getControlToken,
+    regenerateControlToken,
   }
 }
 

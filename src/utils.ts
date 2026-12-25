@@ -1,13 +1,8 @@
+import { APP_NAME, FORK_REPO_URL } from './branding'
 import type { AppState, LogEntry, ProbeSnapshot, QueueItem } from './types'
 
 export type PlayerConnectionState = 'connected' | 'loading' | 'sign-in-required' | 'disconnected'
 
-/**
- * Derives the embedded player's connection state from the probe snapshot.
- * The player bridge tags every report with source "apple-music-web" once
- * it has heard from the player window at least once; before that (or if
- * the window has gone away) the probe stays at its idle default.
- */
 export function playerConnectionState(probe: ProbeSnapshot): PlayerConnectionState {
   if (probe.source !== 'apple-music-web') {
     return 'disconnected'
@@ -28,13 +23,13 @@ export function playerConnectionState(probe: ProbeSnapshot): PlayerConnectionSta
 export function playerStatusLabel(state: PlayerConnectionState) {
   switch (state) {
     case 'connected':
-      return 'Connected'
+      return 'Conectado'
     case 'loading':
-      return 'Loading'
+      return 'Carregando'
     case 'sign-in-required':
-      return 'Sign-in required'
+      return 'Login necessário'
     case 'disconnected':
-      return 'Disconnected'
+      return 'Desconectado'
   }
 }
 
@@ -47,12 +42,12 @@ export function playerNowPlayingLine(probe: ProbeSnapshot) {
     return probe.status
   }
 
-  return 'Nothing playing yet.'
+  return 'Nada tocando no momento.'
 }
 
 export function formatDuration(durationMs: number | null) {
   if (!durationMs) {
-    return 'Unknown length'
+    return 'Duração desconhecida'
   }
 
   const totalSeconds = Math.max(0, Math.round(durationMs / 1000))
@@ -63,13 +58,13 @@ export function formatDuration(durationMs: number | null) {
 
 export function formatTimestamp(value: string | null) {
   if (!value) {
-    return 'Never'
+    return 'Nunca'
   }
 
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat('pt-BR', {
     month: 'short',
     day: 'numeric',
-    hour: 'numeric',
+    hour: '2-digit',
     minute: '2-digit',
   }).format(new Date(value))
 }
@@ -92,8 +87,12 @@ export function queueSubline(item: QueueItem) {
     return item.handoffNote
   }
 
+  if (item.explicitRestricted) {
+    return 'Restrita pela conta do Apple Music — requer atenção'
+  }
+
   if (item.requiresManualReview || !item.track) {
-    return 'Manual review required in Apple Music'
+    return 'Revisão manual necessária no Apple Music'
   }
 
   const pieces = [
@@ -106,30 +105,30 @@ export function queueSubline(item: QueueItem) {
 
 export function queueStatusLabel(item: QueueItem) {
   if (item.handoffState === 'manual-review' || item.requiresManualReview || item.resolution === 'manual-review') {
-    return 'Review'
+    return 'Revisar'
   }
 
   if (item.handoffState === 'failed-dispatch') {
-    return 'Needs retry'
+    return 'Tentar de novo'
   }
 
   if (item.handoffState === 'confirmed-playing') {
-    return 'Playing'
+    return 'Tocando'
   }
 
   if (item.handoffState === 'sent-to-player') {
-    return 'Dispatched'
+    return 'Enviada'
   }
 
   if (item.handoffState === 'ready-to-send') {
-    return 'Ready'
+    return 'Pronta'
   }
 
   if (item.handoffState === 'pending-match') {
-    return 'Pending'
+    return 'Pendente'
   }
 
-  return 'Queued'
+  return 'Na fila'
 }
 
 export function queueStatusTone(item: QueueItem) {
@@ -146,7 +145,7 @@ export function queueStatusTone(item: QueueItem) {
 
 export function logSummary(logs: LogEntry[]) {
   if (!logs.length) {
-    return 'No events recorded yet.'
+    return 'Nenhum evento registrado ainda.'
   }
 
   return logs
@@ -157,38 +156,32 @@ export function logSummary(logs: LogEntry[]) {
 
 export function buildDebugSummary(state: AppState) {
   const headline = [
+    `App: ${APP_NAME}`,
     `Storage: ${state.storage.mode} (${state.storage.dataDir})`,
-    `Bot: ${state.botStatus.status} (${state.botStatus.channel || 'no channel'})`,
-    `Command: ${state.settings.twitch.requestCommand || '!request'}`,
-    `Links: ${state.settings.requestLimits.allowLinks ? 'allowed' : 'blocked'}`,
-    `Queue: ${state.stats.totalRequests} item(s)`,
-    `Probe: ${state.probe.status || 'Unknown'} (${state.probe.source || 'idle'})`,
-    `Auto-queue: ${state.settings.player.autoQueue ? 'on' : 'off'}`,
+    `Bot: ${state.botStatus.status} (${state.botStatus.channel || 'sem canal'})`,
+    `Comando: ${state.settings.twitch.requestCommand || '!sr'}`,
+    `Links: ${state.settings.requestLimits.allowLinks ? 'permitidos' : 'bloqueados'}`,
+    `Fila: ${state.stats.totalRequests} item(ns) | Pagos pendentes: ${state.paidRequests.length}`,
+    `Player: ${state.probe.status || 'Desconhecido'} (${state.probe.source || 'inativo'})`,
+    `Fila automática: ${state.settings.player.autoQueue ? 'ligada' : 'desligada'}`,
   ].join('\n')
 
   return [headline, '', logSummary(state.logs)].join('\n')
 }
 
 export function buildFeedbackMailto(state: AppState, reportPath?: string) {
-  const subject = 'AppleCrap problem report'
+  const subject = `${APP_NAME} — relatório de problema`
   const body = [
-    ...(reportPath
-      ? [`Please attach the report file that opened in Explorer:`, reportPath, '']
-      : []),
-    'What happened:',
+    ...(reportPath ? [`Anexe o arquivo de diagnóstico aberto no Explorador:`, reportPath, ''] : []),
+    `Repositório: ${FORK_REPO_URL}`,
     '',
+    'O que aconteceu:',
     '',
-    'What I expected:',
-    '',
-    '',
-    'Optional notes:',
-    '',
-    '',
-    '--- Debug summary ---',
+    '--- Resumo de diagnóstico ---',
     buildDebugSummary(state),
   ].join('\n')
 
-  return `mailto:kerdylives@gmail.com?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
+  return `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
 }
 
 export function clampText(value: string, max = 120) {
@@ -201,9 +194,9 @@ export function clampText(value: string, max = 120) {
 
 export function emptyStateMessage(command: string) {
   const variants = [
-    'Queue is clear. Put chat to work.',
-    `No songs on deck yet. Remind chat to use ${command}.`,
-    'The handoff lane is empty. Time for a request.',
+    'A fila está vazia. Bora colocar o chat para pedir músicas.',
+    `Nenhuma música na fila ainda. Avise o chat para usar ${command}.`,
+    'Tudo livre na fila. Aguardando o próximo pedido.',
   ]
 
   const index = new Date().getMinutes() % variants.length

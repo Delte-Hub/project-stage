@@ -16,10 +16,9 @@ use serde::Deserialize;
 
 use crate::models::AuthSlot;
 
-/// Client ID of the AppleCrap application registered at
-/// dev.twitch.tv/console (client type: Public). It is not a secret.
-/// A build can also supply one via the APPLECRAP_TWITCH_CLIENT_ID env var.
-const CLIENT_ID: &str = "jjnrf97l1twk6ebnlgih5mvgpbsx9d";
+/// Public Twitch Client ID (Device Code Flow, no client secret).
+/// Can be overridden via env var or Settings -> Twitch -> Client ID opcional.
+const CLIENT_ID: &str = crate::branding::DEFAULT_TWITCH_CLIENT_ID;
 
 const DEVICE_URL: &str = "https://id.twitch.tv/oauth2/device";
 const TOKEN_URL: &str = "https://id.twitch.tv/oauth2/token";
@@ -28,18 +27,29 @@ const REVOKE_URL: &str = "https://id.twitch.tv/oauth2/revoke";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
 pub fn client_id() -> Option<&'static str> {
-    let id = option_env!("APPLECRAP_TWITCH_CLIENT_ID").unwrap_or(CLIENT_ID).trim();
+    let id = option_env!("PROJECT_STAGE_TWITCH_CLIENT_ID")
+        .or(option_env!("APPLECRAP_TWITCH_CLIENT_ID"))
+        .unwrap_or(CLIENT_ID)
+        .trim();
     (!id.is_empty()).then_some(id)
 }
 
+pub fn effective_client_id(override_id: &str) -> Option<String> {
+    let trimmed = override_id.trim();
+    if !trimmed.is_empty() {
+        return Some(trimmed.to_string());
+    }
+    client_id().map(str::to_string)
+}
+
 /// Scopes requested per account. The broadcaster account also asks for
-/// Channel Points access up front so enabling that feature later needs no
-/// second sign-in; both can chat, so either can serve as the bot.
+/// Channel Points and Bits access up front so enabling those features needs
+/// no second sign-in; both can chat, so either can serve as the bot.
 pub fn scopes_for(slot: AuthSlot) -> &'static str {
     match slot {
         AuthSlot::Bot => "chat:read chat:edit",
         AuthSlot::Broadcaster => {
-            "chat:read chat:edit channel:read:redemptions channel:manage:redemptions"
+            "chat:read chat:edit channel:read:redemptions channel:manage:redemptions bits:read"
         }
     }
 }

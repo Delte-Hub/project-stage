@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
+import { APP_NAME } from '../branding'
 import type { AppStore } from '../useAppStore'
 import type { AppState } from '../types'
 import s from '../ui.module.css'
 import { cx } from '../format'
 
-const CHANNEL_KEY = 'applecrap.listenChannel'
+const CHANNEL_KEY = 'projectStage.listenChannel'
 
 const PHASES = {
-  off: { text: 'Off', tone: undefined },
-  connecting: { text: 'Connecting', tone: s.statusWarn },
-  waiting: { text: 'Waiting for a song', tone: s.statusWarn },
-  playing: { text: 'Listening', tone: s.statusGood },
-  error: { text: 'Needs attention', tone: s.statusBad },
+  off: { text: 'Desligado', tone: undefined },
+  connecting: { text: 'Conectando', tone: s.statusWarn },
+  waiting: { text: 'Aguardando música', tone: s.statusWarn },
+  playing: { text: 'Ouvindo junto', tone: s.statusGood },
+  error: { text: 'Precisa de atenção', tone: s.statusBad },
 } as const
 
 function readChannel() {
@@ -22,8 +23,6 @@ function readChannel() {
   }
 }
 
-// Listen together, the listener's side: follow a streamer's "Now playing"
-// posts and play each song here, lined up with their stream.
 export function Listen({ store, state }: { store: AppStore; state: AppState }) {
   const listen = state.listen
   const on = listen.phase !== 'off'
@@ -31,7 +30,6 @@ export function Listen({ store, state }: { store: AppStore; state: AppState }) {
   const [offsetMs, setOffsetMs] = useState(listen.offsetMs)
   const phase = PHASES[listen.phase] ?? PHASES.off
 
-  // The slider moves freely; the app hears about it once it settles.
   const sentOffset = useRef(listen.offsetMs)
   useEffect(() => {
     if (!on || offsetMs === sentOffset.current) {
@@ -48,7 +46,7 @@ export function Listen({ store, state }: { store: AppStore; state: AppState }) {
     try {
       window.localStorage.setItem(CHANNEL_KEY, channel.trim())
     } catch {
-      // Private storage unavailable: the channel isn't remembered.
+      // Storage indisponível
     }
     sentOffset.current = offsetMs
     void store.startListening(channel, offsetMs)
@@ -59,24 +57,24 @@ export function Listen({ store, state }: { store: AppStore; state: AppState }) {
       <section className={s.section} aria-labelledby="listen-heading">
         <div className={s.sectionHead}>
           <span id="listen-heading" className={s.label}>
-            Listen together
+            Ouvir junto (!listen)
           </span>
           {on || listen.phase === 'error' ? <span className={cx(s.statusText, phase.tone)}>{phase.text}</span> : null}
         </div>
         <p className={s.hint}>
-          You found it! Streaming with someone? Play the same music at the same moment: follow the channel their AppleCrap posts songs
-          in (<code>!listen</code> in their chat says which), and each song they play starts here too, on your own Apple Music. Sign in to
-          Apple Music in the player first. Your song requests wait in your queue while you listen.
+          Fazendo live em collab? Ouça a mesma música no mesmo instante: informe o canal onde o {APP_NAME} do host anuncia as músicas
+          (<code>!listen</code> no chat diz qual é) e cada faixa tocará sincronizada no seu Apple Music. Seus pedidos aguardam na fila
+          enquanto você ouve junto.
         </p>
         <div className={cx(s.card, s.cardPad)}>
           <div className={s.grid2}>
             <label className={s.field}>
-              Channel
+              Canal
               <input
                 className={s.input}
                 value={channel}
                 disabled={on}
-                placeholder="channel"
+                placeholder="canal"
                 onChange={(event) => setChannel(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && !on && channel.trim()) {
@@ -88,11 +86,16 @@ export function Listen({ store, state }: { store: AppStore; state: AppState }) {
             <div className={s.field} style={{ justifyContent: 'flex-end' }}>
               {on ? (
                 <button type="button" className={s.btn} onClick={() => void store.stopListening()}>
-                  Stop listening
+                  Parar de ouvir junto
                 </button>
               ) : (
-                <button type="button" className={cx(s.btn, s.btnPrimary)} disabled={!channel.trim() || Boolean(store.busyAction)} onClick={start}>
-                  Start listening
+                <button
+                  type="button"
+                  className={cx(s.btn, s.btnPrimary)}
+                  disabled={!channel.trim() || Boolean(store.busyAction)}
+                  onClick={start}
+                >
+                  Começar a ouvir junto
                 </button>
               )}
             </div>
@@ -103,7 +106,7 @@ export function Listen({ store, state }: { store: AppStore; state: AppState }) {
               <strong>{listen.title}</strong>
               <span>
                 {listen.artist}
-                {listen.requestedBy ? ` · requested by @${listen.requestedBy}` : ''}
+                {listen.requestedBy ? ` · pedido por @${listen.requestedBy}` : ''}
               </span>
             </div>
           ) : null}
@@ -112,13 +115,13 @@ export function Listen({ store, state }: { store: AppStore; state: AppState }) {
 
       <section className={s.section} aria-labelledby="offset-heading">
         <span id="offset-heading" className={s.label}>
-          Fine-tune
+          Ajuste fino de sincronia
         </span>
         <div className={cx(s.card, s.cardPad)}>
           <label className={s.field}>
             {offsetMs === 0
-              ? 'In step with the host'
-              : `${(Math.abs(offsetMs) / 1000).toFixed(1)} seconds ${offsetMs > 0 ? 'later' : 'earlier'} than the host`}
+              ? 'Sincronizado com o host'
+              : `${(Math.abs(offsetMs) / 1000).toFixed(1)}s ${offsetMs > 0 ? 'depois' : 'antes'} do host`}
             <input
               className={s.range}
               type="range"
@@ -131,8 +134,8 @@ export function Listen({ store, state }: { store: AppStore; state: AppState }) {
             />
           </label>
           <p className={s.hint}>
-            Songs start in step with the host on their own. If you hear yours ahead of theirs on the call, slide right; behind, slide
-            left. It applies to the song playing now. Double-click to reset.
+            Se a música estiver adiantada em relação à call, deslize para a direita; se atrasada, para a esquerda. Clique duas vezes para
+            zerar.
           </p>
         </div>
       </section>

@@ -13,7 +13,7 @@ pub fn export_bundle(diagnostics_dir: &Path, snapshot: &AppState) -> Result<Path
     let safe_snapshot = redact_snapshot(snapshot);
     std::fs::create_dir_all(diagnostics_dir)?;
     let file_name = format!(
-        "applecrap-alpha-diagnostics-{}.zip",
+        "project-stage-diagnostics-{}.zip",
         chrono::Local::now().format("%Y%m%d-%H%M%S")
     );
     let output_path = diagnostics_dir.join(file_name);
@@ -59,6 +59,9 @@ fn redact_snapshot(snapshot: &AppState) -> AppState {
     if !safe_snapshot.settings.twitch.oauth_token.is_empty() {
         safe_snapshot.settings.twitch.oauth_token = "<redacted>".to_string();
     }
+    if !safe_snapshot.pixgg.masked_url.is_empty() {
+        safe_snapshot.pixgg.masked_url = "<redacted>".to_string();
+    }
     safe_snapshot.logs = safe_snapshot
         .logs
         .into_iter()
@@ -76,8 +79,14 @@ fn redact_sensitive_text(value: &str) -> String {
     value
         .split_whitespace()
         .map(|part| {
-            if part.to_ascii_lowercase().starts_with("oauth:") {
+            let lower = part.to_ascii_lowercase();
+            if lower.starts_with("oauth:") {
                 "oauth:<redacted>"
+            } else if lower.contains("pixgg.com/alerts")
+                || lower.contains("pixgg.com/widget")
+                || lower.contains("token=")
+            {
+                "<redacted-url>"
             } else {
                 part
             }

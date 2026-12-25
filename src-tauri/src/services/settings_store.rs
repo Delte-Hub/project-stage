@@ -66,12 +66,15 @@ impl SettingsStore {
             (portable_dir, StorageMode::Portable, None)
         } else {
             let fallback_base = dirs::data_local_dir().unwrap_or(executable_dir);
-            let fallback_dir = fallback_base.join("AppleCrap Alpha");
+            let fallback_dir = fallback_base.join(crate::branding::APP_NAME);
             fs::create_dir_all(&fallback_dir)?;
             (
                 fallback_dir,
                 StorageMode::Fallback,
-                Some("The folder next to the app isn't writable, so AppleCrap keeps its data in Local AppData instead.".to_string()),
+                Some(format!(
+                    "A pasta ao lado do app não permite escrita; {} salvou os dados em Local AppData.",
+                    crate::branding::APP_NAME
+                )),
             )
         };
 
@@ -100,24 +103,22 @@ impl SettingsStore {
 
     /// Loads persisted state, recovering from a damaged file instead of
     /// silently resetting.
-    ///
-    /// A damaged `state.json` is moved aside (never overwritten, so it can
-    /// still be recovered by hand), the last known-good backup is tried, and
-    /// the outcome is surfaced through `storage.warning` so the user is told
-    /// rather than finding their bot setup quietly gone.
     pub fn load_persisted_state(&mut self) -> PersistedState {
         if !self.state_file.exists() {
-            return PersistedState::default();
+            let mut fresh = PersistedState::default();
+            ensure_control_token(&mut fresh);
+            return fresh;
         }
 
-        if let Some((state, secrets_readable)) = read_state_file(&self.state_file) {
+        if let Some((mut state, secrets_readable)) = read_state_file(&self.state_file) {
             // Known-good: refresh the backup used for recovery next time.
             let _ = fs::copy(&self.state_file, self.backup_file());
             if !secrets_readable {
                 self.add_warning(
-                    "Your saved Twitch sign-in could not be read on this Windows account (the folder may have been moved to another PC). Please sign in again.",
+                    "Algumas credenciais salvas não puderam ser descriptografadas nesta conta do Windows (a pasta pode ter sido movida de outro PC). Faça login novamente na Twitch e revise a URL do PixGG.",
                 );
             }
+            ensure_control_token(&mut state);
             return state;
         }
 
@@ -126,21 +127,28 @@ impl SettingsStore {
             chrono::Utc::now().format("%Y%m%d-%H%M%S")
         ));
         let preserved_note = match fs::rename(&self.state_file, &preserved) {
-            Ok(()) => format!(" The damaged file was kept as {}.", preserved.display()),
+            Ok(()) => format!(" O arquivo corrompido foi preservado em {}.", preserved.display()),
             Err(_) => String::new(),
         };
 
-        let (state, message) = match read_state_file(&self.backup_file()) {
+        let (mut state, message) = match read_state_file(&self.backup_file()) {
             Some((state, _)) => (
                 state,
-                format!("Your settings file was damaged, so AppleCrap restored the last good backup.{preserved_note}"),
+                format!(
+                    "O arquivo de ajustes estava corrompido e {} restaurou o último backup válido.{preserved_note}",
+                    crate::branding::APP_NAME
+                ),
             ),
             None => (
                 PersistedState::default(),
-                format!("Your settings file was damaged and no backup was available, so AppleCrap started with default settings.{preserved_note}"),
+                format!(
+                    "O arquivo de ajustes estava corrompido e não havia backup; {} iniciou com os padrões.{preserved_note}",
+                    crate::branding::APP_NAME
+                ),
             ),
         };
 
+        ensure_control_token(&mut state);
         self.add_warning(&message);
         state
     }
@@ -252,13 +260,32 @@ impl SettingsStore {
             })
             .collect::<Vec<_>>();
 
-        Ok(Some(PersistedState {
+        let mut imported = PersistedState {
             settings,
             queue,
+            paid_requests: Vec::new(),
             logs,
             auth: Default::default(),
             channel_points: Default::default(),
-        }))
+            secrets: Default::default(),
+        };
+        ensure_control_token(&mut imported);
+        Ok(Some(imported))
+    }
+}
+
+/// Generates a 256-bit cryptographically random hex token (two OS-CSPRNG UUIDv4s).
+pub fn generate_control_token() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+pub fn ensure_control_token(state: &mut PersistedState) {
+    if state.secrets.control_token.trim().len() < 32 {
+        state.secrets.control_token = generate_control_token();
     }
 }
 
@@ -274,7 +301,7 @@ fn read_state_file(path: &Path) -> Option<(PersistedState, bool)> {
 }
 
 /// The single list of credential fields encrypted at rest. Anything that
-/// stores a token must be added here and in `reveal_secrets`.
+/// stores a token or private webhook/widget URL must be added here and in `reveal_secrets`.
 fn protect_secrets(state: &mut PersistedState) {
     let token = &mut state.settings.twitch.oauth_token;
     *token = secret_store::protect(token);
@@ -285,6 +312,8 @@ fn protect_secrets(state: &mut PersistedState) {
         account.access_token = secret_store::protect(&account.access_token);
         account.refresh_token = secret_store::protect(&account.refresh_token);
     }
+    state.secrets.pixgg_widget_url = secret_store::protect(&state.secrets.pixgg_widget_url);
+    state.secrets.control_token = secret_store::protect(&state.secrets.control_token);
 }
 
 /// Decrypts credential fields in place. A field that cannot be decrypted is
@@ -319,6 +348,23 @@ fn reveal_secrets(state: &mut PersistedState) -> bool {
             }
         }
     }
+
+    match secret_store::unprotect(&state.secrets.pixgg_widget_url) {
+        Ok(plain) => state.secrets.pixgg_widget_url = plain,
+        Err(_) => {
+            state.secrets.pixgg_widget_url.clear();
+            all_readable = false;
+        }
+    }
+
+    match secret_store::unprotect(&state.secrets.control_token) {
+        Ok(plain) => state.secrets.control_token = plain,
+        Err(_) => {
+            state.secrets.control_token.clear();
+            all_readable = false;
+        }
+    }
+
     all_readable
 }
 
@@ -337,7 +383,7 @@ fn is_writable_dir(path: &Path) -> bool {
         return false;
     }
 
-    let test_file = path.join(".applecrap-write-check");
+    let test_file = path.join(".stage-write-check");
     let writable = fs::write(&test_file, b"ok").is_ok();
     let _ = fs::remove_file(test_file);
     writable
@@ -395,6 +441,8 @@ impl LegacySettings {
             player: Default::default(),
             overlay: Default::default(),
             channel_points: Default::default(),
+            moderation: Default::default(),
+            paid: Default::default(),
         }
     }
 }
@@ -416,6 +464,7 @@ impl LegacyTwitchSettings {
             bot_username: self.bot_username,
             oauth_token: self.oauth_token,
             request_command: self.request_command,
+            client_id_override: String::new(),
             auto_connect: self.auto_connect,
             announce_songs: false,
             announce_in_bot_channel: false,
@@ -435,21 +484,25 @@ struct LegacyRequestLimits {
 
 impl LegacyRequestLimits {
     fn into_current(self) -> crate::models::RequestLimits {
+        let defaults = crate::models::RequestLimits::default();
         crate::models::RequestLimits {
             max_queue_size: if self.max_queue_size == 0 {
-                25
+                defaults.max_queue_size
             } else {
                 self.max_queue_size
             },
             max_per_user: if self.max_per_user == 0 {
-                2
+                defaults.max_per_user
             } else {
                 self.max_per_user
             },
+            max_per_user_sub_vip: defaults.max_per_user_sub_vip,
+            paid_extra_slots: defaults.paid_extra_slots,
+            requests_open: true,
             allow_duplicates: self.allow_duplicates,
             allow_links: self.allow_links,
             max_track_minutes: if self.max_track_minutes == 0 {
-                10
+                defaults.max_track_minutes
             } else {
                 self.max_track_minutes
             },
@@ -465,8 +518,15 @@ struct LegacyAppleMusicSettings {
 
 impl LegacyAppleMusicSettings {
     fn into_current(self) -> crate::models::AppleMusicSettings {
+        let defaults = crate::models::AppleMusicSettings::default();
         crate::models::AppleMusicSettings {
-            storefront: self.storefront,
+            storefront: if self.storefront.trim().is_empty() {
+                defaults.storefront
+            } else {
+                self.storefront
+            },
+            save_to_playlist: defaults.save_to_playlist,
+            playlist_name: defaults.playlist_name,
         }
     }
 }
@@ -492,6 +552,9 @@ impl LegacyQueueItem {
             query: self.query,
             submitted_at: self.submitted_at,
             source: self.source,
+            tier: crate::models::QueueTier::Normal,
+            paid_amount_label: None,
+            explicit_restricted: false,
             resolution: self.resolution,
             resolved_track_url: track.as_ref().map(|track| track.url.clone()),
             match_confidence: None,
@@ -580,7 +643,12 @@ mod tests {
         let loaded = store.load_persisted_state();
 
         assert_eq!(loaded.settings.twitch.channel, "kerdylives");
-        assert!(store.storage.warning.as_deref().unwrap().contains("restored the last good backup"));
+        assert!(store
+            .storage
+            .warning
+            .as_deref()
+            .unwrap()
+            .contains("restaurou o último backup válido"));
         let preserved = fs::read_dir(&store.data_dir)
             .unwrap()
             .filter_map(|entry| entry.ok())
@@ -594,13 +662,19 @@ mod tests {
         let mut store = temp_store("secrets");
         let mut state = configured_state();
         state.settings.twitch.oauth_token = "oauth:supersecret".to_string();
+        state.secrets.pixgg_widget_url = "https://pixgg.com/alerts/secret-key-999".to_string();
+        state.secrets.control_token = "0123456789abcdef0123456789abcdef".to_string();
         store.save_persisted_state(&state).unwrap();
 
         let raw = fs::read_to_string(&store.state_file).unwrap();
         assert!(!raw.contains("supersecret"), "token must not be stored in plain text");
+        assert!(!raw.contains("secret-key-999"), "pixgg URL must not be stored in plain text");
+        assert!(!raw.contains("0123456789abcdef0123456789abcdef"), "control token must not be stored in plain text");
 
         let loaded = store.load_persisted_state();
         assert_eq!(loaded.settings.twitch.oauth_token, "oauth:supersecret");
+        assert_eq!(loaded.secrets.pixgg_widget_url, "https://pixgg.com/alerts/secret-key-999");
+        assert_eq!(loaded.secrets.control_token, "0123456789abcdef0123456789abcdef");
     }
 
     #[test]
@@ -610,8 +684,46 @@ mod tests {
 
         let loaded = store.load_persisted_state();
 
-        assert!(loaded.settings.twitch.channel.is_empty());
-        assert!(store.storage.warning.as_deref().unwrap().contains("no backup was available"));
+        assert_eq!(
+            loaded.settings.twitch.channel,
+            crate::branding::DEFAULT_CHANNEL
+        );
+        assert!(store
+            .storage
+            .warning
+            .as_deref()
+            .unwrap()
+            .contains("não havia backup"));
         assert!(!store.state_file.exists(), "damaged file must be moved aside, not left to be overwritten");
+    }
+
+    #[test]
+    fn custom_settings_and_limits_survive_close_and_reopen() {
+        let mut store = temp_store("roundtrip-full");
+        let mut state = configured_state();
+        state.settings.twitch.channel = "delte__".to_string();
+        state.settings.twitch.client_id_override = "customclient123456".to_string();
+        state.settings.request_limits.max_per_user = 4;
+        state.settings.request_limits.max_per_user_sub_vip = 8;
+        state.settings.request_limits.paid_extra_slots = 2;
+        state.settings.moderation.block_explicit = true;
+        state.settings.moderation.blocked_artists = vec!["Artista Banido".to_string()];
+        state.settings.paid.min_pix_brl = 10.0;
+        state.settings.paid.min_bits = 250;
+        state.settings.apple_music.playlist_name = "Live do Delte".to_string();
+        store.save_persisted_state(&state).unwrap();
+
+        let reopened = store.load_persisted_state();
+        assert_eq!(reopened.settings.twitch.channel, "delte__");
+        assert_eq!(reopened.settings.twitch.client_id_override, "customclient123456");
+        assert_eq!(reopened.settings.request_limits.max_per_user, 4);
+        assert_eq!(reopened.settings.request_limits.max_per_user_sub_vip, 8);
+        assert_eq!(reopened.settings.request_limits.paid_extra_slots, 2);
+        assert!(reopened.settings.moderation.block_explicit);
+        assert_eq!(reopened.settings.moderation.blocked_artists, vec!["Artista Banido"]);
+        assert_eq!(reopened.settings.paid.min_pix_brl, 10.0);
+        assert_eq!(reopened.settings.paid.min_bits, 250);
+        assert_eq!(reopened.settings.apple_music.playlist_name, "Live do Delte");
+        assert!(!reopened.secrets.control_token.is_empty());
     }
 }

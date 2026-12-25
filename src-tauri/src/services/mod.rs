@@ -1,13 +1,15 @@
 pub mod apple_catalog;
-pub mod crash_report;
-#[cfg(windows)]
 pub mod audio_session;
 pub mod channel_points;
+pub mod crash_report;
 pub mod diagnostics;
 pub mod eventsub;
+pub mod history_store;
 pub mod irc;
+pub mod link_resolver;
 pub mod listen;
 pub mod overlay_server;
+pub mod pixgg;
 pub mod player_bridge;
 pub mod queue_engine;
 pub mod secret_store;

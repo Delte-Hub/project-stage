@@ -92,8 +92,11 @@ impl AppContext {
                     self.raise_alert(Alert {
                         id: SEARCH_ALERT.into(),
                         tone: AlertTone::Error,
-                        title: "Apple Music search isn't working".into(),
-                        detail: "Requests will wait for manual review until it's fixed. Apple may have changed their site, which needs an AppleCrap update.".into(),
+                        title: "A busca do Apple Music não está respondendo".into(),
+                        detail: format!(
+                            "Os pedidos aguardarão revisão manual até normalizar. A Apple pode ter alterado o catálogo ou a conexão está instável ({}).",
+                            crate::branding::APP_NAME
+                        ),
                         action: Some(AlertAction::ReportProblem),
                     })
                     .await;
@@ -127,8 +130,11 @@ impl AppContext {
             self.raise_alert(Alert {
                 id: PLAYER_ALERT.into(),
                 tone: AlertTone::Error,
-                title: "The Apple Music player isn't starting".into(),
-                detail: "It's been loading for a few minutes. Restarting AppleCrap usually fixes it; if it keeps happening, Apple may have changed their web player.".into(),
+                title: "O player do Apple Music não iniciou".into(),
+                detail: format!(
+                    "Está carregando há alguns minutos. Reiniciar {} geralmente resolve; se persistir, o player web da Apple pode ter mudado.",
+                    crate::branding::APP_NAME
+                ),
                 action: Some(AlertAction::ReportProblem),
             })
             .await;

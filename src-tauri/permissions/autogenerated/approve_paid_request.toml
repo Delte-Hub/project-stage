@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-approve-paid-request"
+description = "Enables the approve_paid_request command without any pre-configured scope."
+commands.allow = ["approve_paid_request"]
+
+[[permission]]
+identifier = "deny-approve-paid-request"
+description = "Denies the approve_paid_request command without any pre-configured scope."
+commands.deny = ["approve_paid_request"]

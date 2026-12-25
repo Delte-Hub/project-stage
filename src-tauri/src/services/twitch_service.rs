@@ -705,20 +705,48 @@ pub struct ChatMessage {
     pub display_name: String,
     pub message: String,
     pub is_mod_or_broadcaster: bool,
+    pub is_sub: bool,
+    pub is_vip: bool,
+    pub bits: u32,
+    pub msg_id: Option<String>,
 }
 
 /// Runs one chat command and returns the reply to post, if any.
+/// Preserves all 6 literal AppleCrap commands: request_command (!sr), !remove, !song, !queue, !listen, !skip.
 async fn handle_chat_command(context: &Arc<AppContext>, message: &ChatMessage) -> Option<String> {
     let text = message.message.trim();
+    let settings = context.current_settings().await;
+    let request_command = settings.twitch.request_command.trim().to_lowercase();
+
+    // Paid request via Bits (Cheer): requires !sr in the message.
+    // Above minimum -> enters "Pedidos pagos" for manual approval by the streamer.
+    // Below minimum -> silently ignored as a paid request (no public warning about minimum).
+    if message.bits > 0 {
+        if let Some(query) =
+            crate::services::pixgg::extract_paid_request_query(&request_command, text, true)
+        {
+            if settings.paid.bits_enabled && message.bits >= settings.paid.min_bits {
+                context
+                    .submit_paid_request_bits(
+                        &message.display_name,
+                        message.bits,
+                        text,
+                        &query,
+                        message.msg_id.as_deref(),
+                    )
+                    .await;
+            }
+        }
+        return None;
+    }
+
     if !text.starts_with('!') {
         return None;
     }
 
-    let settings = context.current_settings().await;
     let mut parts = text.split_whitespace();
     let command = parts.next().unwrap_or_default().to_lowercase();
     let args = parts.collect::<Vec<_>>().join(" ");
-    let request_command = settings.twitch.request_command.trim().to_lowercase();
 
     // The configured request command always wins, even if a streamer points
     // it at one of the built-in names below (e.g. sets !song as their request
@@ -731,21 +759,33 @@ async fn handle_chat_command(context: &Arc<AppContext>, message: &ChatMessage) -
             && context.channel_points_live().await
         {
             return Some(format!(
-                "Song requests use Channel Points now: redeem \"{}\".",
+                "Os pedidos de música estão usando Pontos do Canal agora: resgate \"{}\".",
                 points.title
             ));
         }
+        let tier = if message.is_sub || message.is_vip {
+            crate::models::QueueTier::SubVip
+        } else {
+            crate::models::QueueTier::Normal
+        };
         // Mods and the broadcaster skip every request limit.
         let result = context
-            .process_request(&message.display_name, &args, message.is_mod_or_broadcaster, "twitch")
+            .process_request_with_tier(
+                &message.display_name,
+                &args,
+                message.is_mod_or_broadcaster,
+                "twitch",
+                tier,
+                None,
+            )
             .await;
         context
             .add_log(
                 if result.ok { LogLevel::Info } else { LogLevel::Warn },
                 format!(
-                    "Twitch request from @{}: {} ({})",
+                    "Pedido na Twitch de @{}: {} ({})",
                     message.display_name,
-                    if args.trim().is_empty() { "<empty request>" } else { args.trim() },
+                    if args.trim().is_empty() { "<vazio>" } else { args.trim() },
                     result.message
                 ),
             )
@@ -761,7 +801,7 @@ async fn handle_chat_command(context: &Arc<AppContext>, message: &ChatMessage) -
             context
                 .add_log(
                     if result.ok { LogLevel::Info } else { LogLevel::Warn },
-                    format!("Twitch !remove from @{}: {}", message.display_name, result.message),
+                    format!("Twitch !remove de @{}: {}", message.display_name, result.message),
                 )
                 .await;
             Some(result.message)
@@ -771,7 +811,7 @@ async fn handle_chat_command(context: &Arc<AppContext>, message: &ChatMessage) -
             context
                 .add_log(
                     LogLevel::Info,
-                    format!("Twitch !song from @{}: {}", message.display_name, reply),
+                    format!("Twitch !song de @{}: {}", message.display_name, reply),
                 )
                 .await;
             Some(reply)
@@ -782,7 +822,7 @@ async fn handle_chat_command(context: &Arc<AppContext>, message: &ChatMessage) -
             context
                 .add_log(
                     LogLevel::Info,
-                    format!("Twitch !queue from @{}: {}", message.display_name, reply),
+                    format!("Twitch !queue de @{}: {}", message.display_name, reply),
                 )
                 .await;
             Some(reply)
@@ -797,12 +837,12 @@ async fn handle_chat_command(context: &Arc<AppContext>, message: &ChatMessage) -
                     .add_log(
                         LogLevel::Warn,
                         format!(
-                            "Twitch !skip denied for @{} (not a mod/broadcaster).",
+                            "Twitch !skip negado para @{} (não é mod/streamer).",
                             message.display_name
                         ),
                     )
                     .await;
-                return Some("Only mods can skip.".to_string());
+                return Some("Apenas mods e streamer podem pular músicas.".to_string());
             }
             let probe = context.current_probe().await;
             let (ok, reply) = if playing_title(&probe).is_none() {
@@ -820,7 +860,7 @@ async fn handle_chat_command(context: &Arc<AppContext>, message: &ChatMessage) -
             context
                 .add_log(
                     if ok { LogLevel::Info } else { LogLevel::Warn },
-                    format!("Twitch !skip from @{}: {}", message.display_name, reply),
+                    format!("Twitch !skip de @{}: {}", message.display_name, reply),
                 )
                 .await;
             Some(reply)
@@ -839,13 +879,13 @@ fn format_song_reply(probe: &ProbeSnapshot) -> String {
 
     let artist = probe.artist.trim();
     if artist.is_empty() {
-        format!("Now playing: {title}")
+        format!("Tocando agora: {title}")
     } else {
-        format!("Now playing: {title} — {artist}")
+        format!("Tocando agora: {title} — {artist}")
     }
 }
 
-const NOTHING_PLAYING: &str = "Nothing is playing right now.";
+const NOTHING_PLAYING: &str = "Nenhuma música tocando no momento.";
 
 /// The loaded track's title, if a track is playing or paused.
 fn playing_title(probe: &ProbeSnapshot) -> Option<&str> {
@@ -857,8 +897,8 @@ fn playing_title(probe: &ProbeSnapshot) -> Option<&str> {
 
 fn format_skip_reply(probe: &ProbeSnapshot) -> String {
     match playing_title(probe) {
-        Some(title) => format!("Skipped {title}."),
-        None => "Skipped.".to_string(),
+        Some(title) => format!("Pulei {title}."),
+        None => "Música pulada.".to_string(),
     }
 }
 
@@ -867,13 +907,28 @@ fn format_skip_reply(probe: &ProbeSnapshot) -> String {
 /// "Now playing" posts on; `channel` is where they're posted.
 fn listen_reply(announcing: bool, channel: &str) -> String {
     if !announcing {
-        return "Listen together is off right now.".to_string();
+        return "O modo Ouvir Juntos está desligado no momento.".to_string();
     }
     let channel = channel.trim().trim_start_matches('#').to_lowercase();
     format!(
-        "Streaming together? Play the same music at the same moment on your own Apple Music: get AppleCrap \
-         (github.com/kerdylives-beep/applecrap), click the apple at the top left 3 times, then follow {channel} in the Listen tab."
+        "Fazendo live junto? Toque a mesma música ao mesmo tempo no seu Apple Music: use o {} \
+         (github.com/{}), abra a aba Ouvir Juntos e siga {channel}.",
+        crate::branding::APP_NAME,
+        crate::branding::FORK_REPO
     )
+}
+
+fn has_badge(badges: Option<&str>, prefix: &str) -> bool {
+    badges
+        .map(|raw| {
+            raw.split(',').any(|badge| {
+                badge
+                    .split_once('/')
+                    .map(|(name, _)| name == prefix)
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
 }
 
 fn privmsg_from(parsed: &irc::IrcMessage) -> Option<ChatMessage> {
@@ -888,11 +943,22 @@ fn privmsg_from(parsed: &irc::IrcMessage) -> Option<ChatMessage> {
         .filter(|name| !name.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| login.clone());
+    let badges = parsed.tag("badges");
     let is_mod_or_broadcaster = parsed.tag("mod") == Some("1")
-        || parsed
-            .tag("badges")
-            .map(|badges| badges.split(',').any(|badge| badge == "broadcaster/1"))
-            .unwrap_or(false);
+        || has_badge(badges, "broadcaster")
+        || has_badge(badges, "moderator");
+    let is_sub = parsed.tag("subscriber") == Some("1")
+        || has_badge(badges, "subscriber")
+        || has_badge(badges, "founder");
+    let is_vip = has_badge(badges, "vip");
+    let bits = parsed
+        .tag("bits")
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(0);
+    let msg_id = parsed
+        .tag("id")
+        .filter(|id| !id.is_empty())
+        .map(str::to_string);
 
     Some(ChatMessage {
         channel: parsed.params[0].trim_start_matches('#').to_lowercase(),
@@ -900,6 +966,10 @@ fn privmsg_from(parsed: &irc::IrcMessage) -> Option<ChatMessage> {
         display_name,
         message,
         is_mod_or_broadcaster,
+        is_sub,
+        is_vip,
+        bits,
+        msg_id,
     })
 }
 
@@ -1083,7 +1153,7 @@ mod tests {
             artist: "Michael Jackson".to_string(),
             ..ProbeSnapshot::default()
         };
-        assert_eq!(format_song_reply(&probe), "Now playing: Human Nature — Michael Jackson");
+        assert_eq!(format_song_reply(&probe), "Tocando agora: Human Nature — Michael Jackson");
     }
 
     #[test]
@@ -1094,7 +1164,7 @@ mod tests {
             artist: "Durand Bernarr".to_string(),
             ..ProbeSnapshot::default()
         };
-        assert_eq!(format_song_reply(&probe), "Now playing: Freefall — Durand Bernarr");
+        assert_eq!(format_song_reply(&probe), "Tocando agora: Freefall — Durand Bernarr");
     }
 
     #[test]
@@ -1111,7 +1181,7 @@ mod tests {
             title: "Human Nature".to_string(),
             ..ProbeSnapshot::default()
         };
-        assert_eq!(format_skip_reply(&playing), "Skipped Human Nature.");
+        assert_eq!(format_skip_reply(&playing), "Pulei Human Nature.");
     }
 
     #[test]
@@ -1121,16 +1191,26 @@ mod tests {
             title: "Human Nature".to_string(),
             ..ProbeSnapshot::default()
         };
-        assert_eq!(format_song_reply(&probe), "Nothing is playing right now.");
+        assert_eq!(format_song_reply(&probe), "Nenhuma música tocando no momento.");
     }
 
     #[test]
-    fn parses_privmsg_with_mod_badge() {
+    fn parses_privmsg_with_mod_sub_vip_and_bits() {
         let parsed = irc::parse("@badges=broadcaster/1;display-name=Streamer;mod=0 :streamer!streamer@streamer.tmi.twitch.tv PRIVMSG #streamer :!skip").unwrap();
         let message = privmsg_from(&parsed).expect("should parse");
         assert_eq!(message.display_name, "Streamer");
         assert_eq!(message.message, "!skip");
         assert!(message.is_mod_or_broadcaster);
+        assert!(!message.is_sub);
+        assert!(!message.is_vip);
+        assert_eq!(message.bits, 0);
+
+        let sub_cheer = irc::parse("@badges=subscriber/12,vip/1;bits=250;display-name=Luna;id=msg-99;mod=0 :luna!luna@luna.tmi.twitch.tv PRIVMSG #delte__ :Cheer250 !sr Supernova aespa").unwrap();
+        let parsed_cheer = privmsg_from(&sub_cheer).expect("should parse cheer");
+        assert!(parsed_cheer.is_sub);
+        assert!(parsed_cheer.is_vip);
+        assert_eq!(parsed_cheer.bits, 250);
+        assert_eq!(parsed_cheer.msg_id.as_deref(), Some("msg-99"));
     }
 
     #[test]
@@ -1140,8 +1220,14 @@ mod tests {
     }
 
     #[test]
-    fn listen_reply_names_the_channel_only_when_announcing() {
-        assert!(listen_reply(true, "#Streamer").contains("follow streamer in the Listen tab"));
-        assert_eq!(listen_reply(false, "streamer"), "Listen together is off right now.");
+    fn listen_reply_names_the_channel_without_applecrap_brand() {
+        let reply = listen_reply(true, "#Delte__");
+        assert!(reply.contains("siga delte__"));
+        assert!(reply.contains(crate::branding::APP_NAME));
+        assert!(!reply.to_lowercase().contains("applecrap"));
+        assert_eq!(
+            listen_reply(false, "delte__"),
+            "O modo Ouvir Juntos está desligado no momento."
+        );
     }
 }

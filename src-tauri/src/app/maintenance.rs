@@ -151,8 +151,11 @@ impl AppContext {
             runtime.alerts.push(Alert {
                 id: "update-rolled-back".to_string(),
                 tone: AlertTone::Warn,
-                title: format!("Update {failed} didn't start, so AppleCrap went back to {current}"),
-                detail: "Nothing was lost. It won't try that version again; the next update installs as usual.".to_string(),
+                title: format!(
+                    "A atualização {failed} não iniciou; {} voltou para {current}",
+                    crate::branding::APP_NAME
+                ),
+                detail: "Nada foi perdido. Essa versão não será tentada novamente.".to_string(),
                 action: Some(AlertAction::ReportProblem),
             });
         }
@@ -202,11 +205,11 @@ impl AppContext {
                     runtime.diagnostics.export_count += 1;
                     runtime.diagnostics.last_export_path = Some(path.display().to_string());
                     runtime.diagnostics.last_summary =
-                        "Diagnostics bundle exported with current app state and recent logs."
+                        "Pacote de diagnóstico exportado com estado atual e logs recentes."
                             .to_string();
                 }
                 self.emit_state().await;
-                CommandResult::ok(format!("Diagnostics exported to {}.", path.display()))
+                CommandResult::ok(format!("Diagnóstico exportado em {}.", path.display()))
             }
             Err(error) => CommandResult::error(error.to_string()),
         }
@@ -220,18 +223,21 @@ impl AppContext {
                 let _ = window_shell::reveal_file(&path);
                 self.add_log(
                     LogLevel::Info,
-                    format!("Saved a problem report to {}.", path.display()),
+                    format!("Relatório salvo em {}.", path.display()),
                 )
                 .await;
                 CommandResult::ok(path.display().to_string())
             }
-            Err(error) => CommandResult::error(format!("Couldn't save the report: {error}")),
+            Err(error) => CommandResult::error(format!("Não foi possível salvar o relatório: {error}")),
         }
     }
 
     pub async fn reveal_data_folder(&self) -> CommandResult {
         match window_shell::reveal_directory(&self.storage.data_dir) {
-            Ok(_) => CommandResult::ok("Opened the AppleCrap data folder."),
+            Ok(_) => CommandResult::ok(format!(
+                "Pasta de dados do {} aberta.",
+                crate::branding::APP_NAME
+            )),
             Err(error) => CommandResult::error(error.to_string()),
         }
     }

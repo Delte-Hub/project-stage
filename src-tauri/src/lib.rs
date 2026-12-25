@@ -1,4 +1,5 @@
 mod app;
+mod branding;
 mod commands;
 mod models;
 mod services;
@@ -25,9 +26,6 @@ pub fn run() {
                 services::update_guard::on_startup(&layout, &app.package_info().version.to_string())
             });
 
-            // Media keys are claimed dynamically (see
-            // AppContext::sync_media_key_claim); this only installs the
-            // handler that routes a press into the embedded player.
             #[cfg(desktop)]
             app.handle().plugin(
                 tauri_plugin_global_shortcut::Builder::new()
@@ -56,32 +54,21 @@ pub fn run() {
             context.start_background_services();
             app.manage(context);
 
-            // Embedded Apple Music player. Hidden by default; audio keeps
-            // playing while hidden. Closing the window hides it instead so the
-            // playback webview is never destroyed mid-stream.
             #[cfg(desktop)]
             {
+                #[allow(unused_mut)]
                 let mut player_builder = tauri::WebviewWindowBuilder::new(
                     app,
                     services::player_bridge::PLAYER_WINDOW_LABEL,
                     tauri::WebviewUrl::External("https://music.apple.com/".parse().unwrap()),
                 )
-                .title("AppleCrap Player — Apple Music")
+                .title(format!("{} — Player Apple Music", branding::APP_NAME))
                 .inner_size(1150.0, 820.0)
                 .visible(false)
                 .initialization_script(include_str!("scripts/player-bridge.js"))
-                // Back/Forward buttons and shortcuts: the window has no
-                // browser toolbar.
                 .initialization_script(include_str!("scripts/player-nav.js"))
-                // A Filter box for playlists, which the web player lacks.
                 .initialization_script(include_str!("scripts/player-filter.js"));
 
-                // wry builds a separate WebView2 environment per webview, and
-                // WebView2 refuses to create a second environment for the same
-                // user data folder with different browser arguments — the
-                // window then silently fails to build. Mirror the main
-                // window's configured args here (read from config so the two
-                // can never drift out of sync).
                 #[cfg(windows)]
                 {
                     if let Some(args) = app
@@ -108,14 +95,8 @@ pub fn run() {
                     }
                 });
 
-                // The window starts hidden, so start with rendering off too.
-                // Audio and the bridge keep running; only drawing is skipped.
                 services::player_bridge::set_player_rendering(&player, false);
 
-                // Chromium only exposes audio output device ids/labels to
-                // origins holding microphone permission. Pre-grant it for the
-                // player origin so the "Audio output" routing dropdown can
-                // list real devices. No microphone is ever opened.
                 #[cfg(windows)]
                 let _ = player.with_webview(|webview| unsafe {
                     use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -142,16 +123,11 @@ pub fn run() {
                     }
                 });
 
-                // The player window intentionally survives its own close (it
-                // only hides), so closing the main window must end the app or
-                // the player keeps the process alive in the background.
                 if let Some(main) = app.get_webview_window("main") {
                     services::window_icon::keep_sharp(&main);
                     let exit_handle = app.handle().clone();
                     main.on_window_event(move |event| {
                         if let tauri::WindowEvent::Destroyed = event {
-                            // Persist anything still sitting in the debounced
-                            // write buffer before the process goes away.
                             if let Some(context) =
                                 exit_handle.try_state::<Arc<AppContext>>().map(|c| c.inner().clone())
                             {
@@ -201,10 +177,23 @@ pub fn run() {
             player_control,
             listen_start,
             listen_stop,
-            listen_set_offset
+            listen_set_offset,
+            save_pixgg_widget_url,
+            approve_paid_request,
+            dismiss_paid_request,
+            set_requests_open,
+            block_track,
+            unblock_track,
+            block_artist,
+            unblock_artist,
+            get_history,
+            get_ranking,
+            get_retrospective,
+            get_control_token,
+            regenerate_control_token
         ])
         .build(tauri::generate_context!())
-        .expect("error while building AppleCrap")
+        .expect("error while building Project Stage")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 if let Some(context) = app.try_state::<Arc<AppContext>>() {

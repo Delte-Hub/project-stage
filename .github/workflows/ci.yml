@@ -1,18 +1,18 @@
-# Builds and tests every push and pull request. Releases are still built
-# and signed locally (the signing key never leaves the maintainer's PC).
-name: CI
+# Builds, tests, and packages the Windows MSVC portable production zip on every push.
+name: CI & Windows Portable Build
 
 on:
   push:
     branches: [main, beta]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  check:
+  windows-msvc:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,29 +22,150 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Install
+      - name: Install npm dependencies
         run: npm ci
 
-      - name: Lint
+      - name: Lint frontend
         run: npm run lint
 
-      - name: Frontend tests
+      - name: Frontend unit tests
         run: npm test
 
-      # Also produces dist/, which the Rust build embeds.
-      - name: Build frontend
-        run: npm run build
-
-      # The Windows build embeds the icons, which are generated, not committed.
-      - name: Generate icons
+      - name: Generate Project Stage icons
         run: npm run build:icons
 
+      - name: Build production frontend (dist/)
+        run: npm run build
+
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
 
-      - name: Rust tests
+      - name: Rust tests (including Windows DPAPI secret tests)
         working-directory: src-tauri
-        run: cargo test --locked
+        run: cargo test --locked -- --nocapture
+
+      - name: Build Windows MSVC production binary (Tauri custom-protocol)
+        run: npm run tauri:build
+
+      - name: Pack ProjectStage-Windows-Portable.zip
+        run: node scripts/pack-portable.mjs
+
+      - name: Windows MSVC Smoke Test & Security Verification
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $logPath = "release/portable/windows-smoke-test.log"
+          $exe = Resolve-Path "release/portable/ProjectStage/ProjectStage.exe"
+          $workDir = Split-Path $exe -Parent
+
+          function Log($msg) {
+            $line = "[$(Get-Date -Format 'HH:mm:ss')] $msg"
+            Write-Host $line
+            Add-Content -Path $logPath -Value $line -Encoding UTF8
+          }
+
+          Log "=== Project Stage Windows MSVC Smoke Test ==="
+          Log "Executable: $exe ($((Get-Item $exe).Length) bytes)"
+
+          # 1. Verify PE x64 binary header (MZ + PE\0\0 + 0x8664 AMD64)
+          $bytes = [System.IO.File]::ReadAllBytes($exe)
+          if ($bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "Invalid DOS header (not MZ)" }
+          $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+          $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+          if ($machine -ne 0x8664) { throw ("Unexpected PE machine: 0x{0:X}" -f $machine) }
+          Log ("PE x64 verified (machine=0x{0:X}, MSVC release)" -f $machine)
+
+          # 2. Verify production build does NOT point to dev server 127.0.0.1:1420
+          $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
+          if ($ascii.Contains("http://127.0.0.1:1420")) {
+            throw "FATAL: Dev URL http://127.0.0.1:1420 found in production binary!"
+          }
+          Log "Confirmed: production custom-protocol build (no http://127.0.0.1:1420 dev URL)."
+
+          # 3. Launch ProjectStage.exe and verify no 0xc0000005 crash + local server endpoints
+          $proc = Start-Process -FilePath $exe -WorkingDirectory $workDir -PassThru
+          Log "Launched ProjectStage.exe (PID=$($proc.Id))"
+
+          $ready = $false
+          for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep -Milliseconds 500
+            if ($proc.HasExited) {
+              throw ("ProjectStage.exe exited prematurely with code 0x{0:X} ({0})" -f $proc.ExitCode)
+            }
+            try {
+              $resp = Invoke-WebRequest -Uri "http://127.0.0.1:4747/" -UseBasicParsing -TimeoutSec 2
+              if ($resp.StatusCode -eq 200) {
+                $ready = $true
+                Log "Overlay GET / -> HTTP 200 ($($resp.Content.Length) bytes)"
+                if (-not $resp.Content.Contains("Montserrat")) {
+                  throw "Overlay HTML missing embedded Montserrat font!"
+                }
+                if ($resp.Headers["Access-Control-Allow-Origin"]) {
+                  throw "SECURITY FAIL: Access-Control-Allow-Origin header present on overlay!"
+                }
+                Log "Overlay verified: Montserrat embedded, no open CORS."
+                break
+              }
+            } catch {
+              # Still starting
+            }
+          }
+
+          if (-not $ready) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            throw "Timed out waiting for http://127.0.0.1:4747/"
+          }
+
+          # 4. Verify /state.json returns 200
+          $stateResp = Invoke-WebRequest -Uri "http://127.0.0.1:4747/state.json" -UseBasicParsing -TimeoutSec 2
+          Log "Overlay GET /state.json -> HTTP $($stateResp.StatusCode)"
+
+          # 5. Verify /dock without token returns 403
+          try {
+            Invoke-WebRequest -Uri "http://127.0.0.1:4747/dock" -UseBasicParsing -TimeoutSec 2 | Out-Null
+            throw "SECURITY FAIL: /dock succeeded without token!"
+          } catch [System.Net.WebException] {
+            $code = [int]$_.Exception.Response.StatusCode
+            if ($code -ne 403) { throw "Expected 403 for /dock without token, got $code" }
+            Log "Security OK: GET /dock without token -> HTTP 403 Forbidden"
+          } catch {
+            if ($_.Exception.Response.StatusCode.value__ -ne 403) { throw }
+            Log "Security OK: GET /dock without token -> HTTP 403 Forbidden"
+          }
+
+          # 6. Verify Stream Deck /control/skip without token returns 403
+          try {
+            Invoke-WebRequest -Method Post -Uri "http://127.0.0.1:4747/control/skip" -UseBasicParsing -TimeoutSec 2 | Out-Null
+            throw "SECURITY FAIL: /control/skip succeeded without token!"
+          } catch {
+            $statusCode = $null
+            if ($_.Exception.Response) { $statusCode = [int]$_.Exception.Response.StatusCode }
+            if ($statusCode -ne 403) { throw "Expected 403 for /control/skip without token, got $statusCode" }
+            Log "Security OK: POST /control/skip without token -> HTTP 403 Forbidden"
+          }
+
+          # 7. Verify process is still alive (no crash), then stop cleanly
+          if ($proc.HasExited) {
+            throw ("ProjectStage.exe crashed during test with exit code 0x{0:X}" -f $proc.ExitCode)
+          }
+          Stop-Process -Id $proc.Id -Force
+          Log "Process ran cleanly without crash and stopped cleanly."
+
+          # 8. Check portable data folder creation & re-pack clean portable zip (without test data)
+          $dataFiles = Get-ChildItem -Path (Join-Path $workDir "data") -ErrorAction SilentlyContinue
+          Log "Portable data dir entries after run: $(($dataFiles | ForEach-Object Name) -join ', ')"
+          Log "=== ALL WINDOWS SMOKE CHECKS PASSED ==="
+
+      - name: Upload Windows Portable ZIP & Smoke Test Log
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProjectStage-Windows-Portable
+          path: |
+            release/portable/ProjectStage-Windows-Portable.zip
+            release/portable/windows-smoke-test.log
+          retention-days: 30

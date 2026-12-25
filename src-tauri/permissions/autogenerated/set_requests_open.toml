@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-requests-open"
+description = "Enables the set_requests_open command without any pre-configured scope."
+commands.allow = ["set_requests_open"]
+
+[[permission]]
+identifier = "deny-set-requests-open"
+description = "Denies the set_requests_open command without any pre-configured scope."
+commands.deny = ["set_requests_open"]

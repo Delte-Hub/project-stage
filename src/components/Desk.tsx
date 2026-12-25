@@ -1,15 +1,11 @@
 import { memo, useEffect, useState, type FormEvent } from 'react'
-import type { AppStore } from '../useAppStore'
-import type { AppState, LogEntry, ProbeSnapshot, QueueItem } from '../types'
+import { activityEntries, cx, formatBrl, formatClock, sourceLabel, tierLabel } from '../format'
+import type { AppState, LogEntry, PaidRequest, ProbeSnapshot, QueueItem } from '../types'
 import s from '../ui.module.css'
+import type { AppStore } from '../useAppStore'
 import { playerConnectionState } from '../utils'
-import { activityEntries, cx, formatClock, sourceLabel } from '../format'
 import { Art, CloseIcon, NextIcon, PauseIcon, PlayIcon, PreviousIcon, Switch } from './common'
 
-// ---- Now playing ------------------------------------------------------------
-
-// The track position, advanced locally between player reports (which only
-// arrive when something changes).
 function usePosition(probe: ProbeSnapshot) {
   const playing = probe.status === 'Playing'
   const [now, setNow] = useState(() => Date.now())
@@ -33,15 +29,16 @@ function NowPlaying({ store, state }: { store: AppStore; state: AppState }) {
   const probe = state.probe
   const player = playerConnectionState(probe)
   const position = usePosition(probe)
+  const requestsOpen = state.settings.requestLimits.requestsOpen
 
   if (player === 'sign-in-required') {
     return (
-      <section className={s.nowPlaying} aria-label="Now playing">
+      <section className={s.nowPlaying} aria-label="Tocando agora">
         <div className={s.npEmpty}>
-          <p className={s.npEmptyTitle}>Sign in to Apple Music</p>
-          <p className={s.hint}>Open the player and sign in once. It remembers you after that.</p>
+          <p className={s.npEmptyTitle}>Entre no Apple Music</p>
+          <p className={s.hint}>Abra o player uma vez e faça login na sua conta Apple Music.</p>
           <button type="button" className={cx(s.btn, s.btnPrimary)} onClick={store.showPlayer}>
-            Open the player
+            Abrir player
           </button>
         </div>
       </section>
@@ -51,19 +48,28 @@ function NowPlaying({ store, state }: { store: AppStore; state: AppState }) {
   if (!probe.title) {
     const starting = player !== 'connected'
     return (
-      <section className={s.nowPlaying} aria-label="Now playing">
+      <section className={s.nowPlaying} aria-label="Tocando agora">
         <div className={s.npEmpty}>
-          <p className={s.npEmptyTitle}>{starting ? 'Starting the player…' : 'Nothing playing'}</p>
+          <p className={s.npEmptyTitle}>{starting ? 'Iniciando o player…' : 'Nada tocando no momento'}</p>
           <p className={s.hint}>
             {starting
-              ? 'The Apple Music player is loading in the background.'
-              : 'Requests start playing on their own. You can also press play in the player.'}
+              ? 'O player embarcado do Apple Music está carregando em segundo plano.'
+              : 'Os pedidos entram e tocam sozinhos, ou você pode dar play direto no player.'}
           </p>
-          {starting ? null : (
-            <button type="button" className={s.btn} onClick={store.showPlayer}>
-              Open the player
+          <div className={s.controls}>
+            {starting ? null : (
+              <button type="button" className={s.btn} onClick={store.showPlayer}>
+                Abrir player
+              </button>
+            )}
+            <button
+              type="button"
+              className={cx(s.btn, requestsOpen ? s.btnGhost : s.btnPrimary)}
+              onClick={() => void store.toggleRequestsOpen(!requestsOpen)}
+            >
+              {requestsOpen ? 'Fechar pedidos' : 'Abrir pedidos'}
             </button>
-          )}
+          </div>
         </div>
       </section>
     )
@@ -76,8 +82,17 @@ function NowPlaying({ store, state }: { store: AppStore; state: AppState }) {
   const busy = store.busyAction?.startsWith('player-') ?? false
 
   return (
-    <section className={s.nowPlaying} aria-label="Now playing">
-      <span className={cx(s.label, s.labelAccent)}>Now playing</span>
+    <section className={s.nowPlaying} aria-label="Tocando agora">
+      <div className={s.sectionHead}>
+        <span className={cx(s.label, s.labelAccent)}>Tocando agora</span>
+        <button
+          type="button"
+          className={cx(s.btn, s.btnSmall, requestsOpen ? s.btnGhost : s.btnWarn)}
+          onClick={() => void store.toggleRequestsOpen(!requestsOpen)}
+        >
+          {requestsOpen ? 'Pedidos abertos · Fechar' : 'Pedidos fechados · Abrir'}
+        </button>
+      </div>
       <div className={s.npRow}>
         <Art url={probe.artworkUrl} title={probe.title} className={s.npArt} />
         <div className={s.npMeta}>
@@ -85,9 +100,13 @@ function NowPlaying({ store, state }: { store: AppStore; state: AppState }) {
           <span className={s.npSub}>{[probe.artist, probe.album].filter(Boolean).join(' · ')}</span>
           {request ? (
             <span className={s.npRequester}>
-              Requested by <span className={s.who}>@{request.requestedBy}</span>
-              {request.source === 'channel-points' ? (
-                <span className={cx(s.chip, s.chipTwitch)}>Channel Points</span>
+              Pedido por <span className={s.who}>@{request.requestedBy}</span>
+              {request.paidAmountLabel ? (
+                <span className={cx(s.chip, s.chipPaid)}>{request.paidAmountLabel}</span>
+              ) : request.source === 'channel-points' ? (
+                <span className={cx(s.chip, s.chipTwitch)}>Pontos do canal</span>
+              ) : request.tier === 'sub-vip' ? (
+                <span className={cx(s.chip, s.chipTwitch)}>Sub/VIP</span>
               ) : null}
             </span>
           ) : null}
@@ -98,7 +117,7 @@ function NowPlaying({ store, state }: { store: AppStore; state: AppState }) {
           <div
             className={s.progressTrack}
             role="progressbar"
-            aria-label="Track progress"
+            aria-label="Progresso da música"
             aria-valuemin={0}
             aria-valuemax={Math.round(duration / 1000)}
             aria-valuenow={position !== null ? Math.round(position / 1000) : undefined}
@@ -112,23 +131,117 @@ function NowPlaying({ store, state }: { store: AppStore; state: AppState }) {
         </div>
       ) : null}
       <div className={s.controls}>
-        <button type="button" className={s.iconBtn} aria-label="Previous" disabled={busy} onClick={() => void store.playerControl('previous')}>
+        <button
+          type="button"
+          className={s.iconBtn}
+          aria-label="Anterior"
+          disabled={busy}
+          onClick={() => void store.playerControl('previous')}
+        >
           <PreviousIcon />
         </button>
         <button
           type="button"
           className={cx(s.iconBtn, s.iconBtnPrimary)}
-          aria-label={playing ? 'Pause' : 'Play'}
+          aria-label={playing ? 'Pausar' : 'Tocar'}
           disabled={busy}
           onClick={() => void store.playerControl('togglePlayPause')}
         >
           {playing ? <PauseIcon /> : <PlayIcon />}
         </button>
-        <button type="button" className={s.iconBtn} aria-label="Skip" disabled={busy} onClick={() => void store.playerControl('skip')}>
+        <button
+          type="button"
+          className={s.iconBtn}
+          aria-label="Pular"
+          disabled={busy}
+          onClick={() => void store.playerControl('skip')}
+        >
           <NextIcon />
         </button>
+        <button
+          type="button"
+          className={cx(s.btn, s.btnSmall, s.btnGhost)}
+          title="Bloquear esta música para futuros pedidos"
+          onClick={() => void store.blockTrack(probe.catalogId ?? null, probe.title, probe.artist)}
+        >
+          Bloquear música
+        </button>
+        {probe.artist ? (
+          <button
+            type="button"
+            className={cx(s.btn, s.btnSmall, s.btnGhost)}
+            title="Bloquear este artista para futuros pedidos"
+            onClick={() => void store.blockArtist(probe.artist)}
+          >
+            Bloquear artista
+          </button>
+        ) : null}
         {probe.bitrate ? <span className={s.controlsNote}>{probe.bitrate} kbps</span> : null}
       </div>
+    </section>
+  )
+}
+
+// ---- Paid Requests ("Pedidos pagos") ----------------------------------------
+
+function PaidRequestsPanel({ store, items }: { store: AppStore; items: PaidRequest[] }) {
+  if (!items.length) {
+    return null
+  }
+  const busy = store.busyAction === 'approve-paid' || store.busyAction === 'dismiss-paid'
+
+  return (
+    <section className={cx(s.section, s.paidPanel)} aria-label="Pedidos pagos">
+      <div className={s.sectionHead}>
+        <span className={cx(s.label, s.labelAccent)}>
+          Pedidos pagos aguardando aprovação ({items.length})
+        </span>
+        <span className={s.hint}>Clique em Adicionar para furar a fila</span>
+      </div>
+      <ul className={s.list}>
+        {items.map((item) => {
+          const isBits = item.source === 'bits'
+          const amountText = isBits
+            ? `${item.bits ?? 0} bits`
+            : `Pix ${formatBrl(item.amountBrl)}`
+          const title = item.track?.title ?? `“${item.query}”`
+          const artist = item.track?.artistName ?? 'Será revisada ao adicionar'
+          return (
+            <li key={item.id} className={cx(s.row, s.rowPaid)}>
+              <span className={cx(s.chip, s.chipPaid)}>{isBits ? 'Bits' : 'PixGG'}</span>
+              <Art url={item.track?.artworkUrl} title={title} className={s.rowArt} />
+              <div className={s.rowMain}>
+                <div className={s.rowTitle}>{title}</div>
+                <div className={cx(s.rowSub, item.blockedReason && s.rowSubWarn)}>
+                  {item.blockedReason ? `Aviso: ${item.blockedReason}` : artist}
+                </div>
+              </div>
+              <div className={s.rowWho}>
+                <span className={s.rowWhoName}>@{item.donorName}</span>
+                <span className={s.rowWhoMeta}>{amountText}</span>
+              </div>
+              <div className={s.rowActions}>
+                <button
+                  type="button"
+                  className={cx(s.btn, s.btnSmall, s.btnPrimary)}
+                  disabled={busy}
+                  onClick={() => void store.approvePaid(item.id)}
+                >
+                  Adicionar
+                </button>
+                <button
+                  type="button"
+                  className={cx(s.btn, s.btnSmall, s.btnGhost)}
+                  disabled={busy}
+                  onClick={() => void store.dismissPaid(item.id)}
+                >
+                  Dispensar
+                </button>
+              </div>
+            </li>
+          )
+        })}
+      </ul>
     </section>
   )
 }
@@ -140,15 +253,21 @@ function needsReview(item: QueueItem) {
 }
 
 function rowSub(item: QueueItem): { text: string; tone?: 'warn' | 'good' } {
+  if (item.explicitRestricted) {
+    return {
+      text: item.handoffNote || 'Restrição de conteúdo explícito na conta Apple Music — precisa de atenção',
+      tone: 'warn',
+    }
+  }
   if (item.handoffState === 'failed-dispatch') {
-    return { text: item.handoffNote || "Couldn't send it to the player", tone: 'warn' }
+    return { text: item.handoffNote || 'Não consegui enviar para o player', tone: 'warn' }
   }
   if (needsReview(item)) {
-    return { text: 'No match yet — pick one or remove it', tone: 'warn' }
+    return { text: item.handoffNote || 'Precisa de atenção — escolha a faixa ou remova', tone: 'warn' }
   }
   const detail = [item.track?.artistName, item.track?.albumName].filter(Boolean).join(' · ')
   if (item.handoffState === 'sent-to-player') {
-    return { text: `In the player's queue · ${detail}`, tone: 'good' }
+    return { text: `Na fila do player · ${detail}`, tone: 'good' }
   }
   return { text: detail }
 }
@@ -161,6 +280,8 @@ const QueueRow = memo(function QueueRow({
   onReview,
   onRemove,
   onPlayNext,
+  onBlockTrack,
+  onBlockArtist,
 }: {
   item: QueueItem
   position: number
@@ -169,17 +290,30 @@ const QueueRow = memo(function QueueRow({
   onReview: (id: string) => void
   onRemove: (id: string) => void
   onPlayNext: () => void
+  onBlockTrack: (item: QueueItem) => void
+  onBlockArtist: (artist: string) => void
 }) {
   const sub = rowSub(item)
   const review = needsReview(item)
   const title = item.track?.title ?? `“${item.query}”`
+  const badge = tierLabel(item.tier)
   return (
     <li className={cx(s.row, (review || reviewing) && s.rowReview)}>
       <span className={s.rowNum}>{position}</span>
       <Art url={item.track?.artworkUrl} title={item.track?.title ?? item.query} className={s.rowArt} />
       <div className={s.rowMain}>
-        <div className={s.rowTitle}>{title}</div>
-        <div className={cx(s.rowSub, sub.tone === 'warn' && s.rowSubWarn, sub.tone === 'good' && s.rowSubGood)}>{sub.text}</div>
+        <div className={s.rowTitle}>
+          {title}
+          {item.track?.explicit ? <span className={s.explicitTag} title="Faixa explícita">E</span> : null}
+          {badge ? (
+            <span className={cx(s.chip, (item.tier === 'pix-gg' || item.tier === 'bits') ? s.chipPaid : s.chipTwitch)}>
+              {item.paidAmountLabel || badge}
+            </span>
+          ) : null}
+        </div>
+        <div className={cx(s.rowSub, sub.tone === 'warn' && s.rowSubWarn, sub.tone === 'good' && s.rowSubGood)}>
+          {sub.text}
+        </div>
       </div>
       <div className={s.rowWho}>
         <span className={s.rowWhoName}>@{item.requestedBy}</span>
@@ -191,15 +325,40 @@ const QueueRow = memo(function QueueRow({
       <div className={s.rowActions}>
         {playNext ? (
           <button type="button" className={cx(s.btn, s.btnSmall, s.btnPrimary)} onClick={onPlayNext}>
-            {item.handoffState === 'failed-dispatch' ? 'Retry' : 'Play next'}
+            {item.handoffState === 'failed-dispatch' ? 'Tentar de novo' : 'Tocar próxima'}
           </button>
         ) : null}
         {review && !reviewing ? (
           <button type="button" className={cx(s.btn, s.btnSmall, s.btnWarn)} onClick={() => onReview(item.id)}>
-            Review
+            Revisar
           </button>
         ) : null}
-        <button type="button" className={s.removeBtn} aria-label={`Remove ${title}`} onClick={() => onRemove(item.id)}>
+        {item.track ? (
+          <button
+            type="button"
+            className={cx(s.btn, s.btnSmall, s.btnGhost)}
+            title="Bloquear música"
+            onClick={() => onBlockTrack(item)}
+          >
+            Bloquear
+          </button>
+        ) : null}
+        {item.track?.artistName ? (
+          <button
+            type="button"
+            className={cx(s.btn, s.btnSmall, s.btnGhost)}
+            title={`Bloquear artista ${item.track.artistName}`}
+            onClick={() => onBlockArtist(item.track!.artistName)}
+          >
+            Blq. artista
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className={s.removeBtn}
+          aria-label={`Remover ${title}`}
+          onClick={() => onRemove(item.id)}
+        >
           <CloseIcon />
         </button>
       </div>
@@ -218,31 +377,37 @@ function ReviewPanel({ store }: { store: AppStore }) {
     <li className={s.review}>
       <form className={s.reviewSearch} onSubmit={submit}>
         <label className={s.srOnly} htmlFor="review-search">
-          Search Apple Music
+          Buscar no Apple Music
         </label>
         <input
           id="review-search"
           className={s.input}
           value={store.searchQuery}
           onChange={(event) => store.setSearchQuery(event.target.value)}
-          placeholder="Song name and artist"
+          placeholder="Nome da música e artista"
           autoFocus
         />
         <button type="submit" className={s.btn} disabled={searching}>
-          {searching ? 'Searching…' : 'Search'}
+          {searching ? 'Buscando…' : 'Buscar'}
         </button>
         <button type="button" className={cx(s.btn, s.btnGhost)} onClick={store.closeReview}>
-          Close
+          Fechar
         </button>
       </form>
       {matches.length ? (
         <div className={s.results}>
-          {matches.slice(0, 5).map((match) => (
-            <button key={match.id} type="button" className={s.result} onClick={() => void store.approveReviewedRequest(match)}>
+          {matches.slice(0, 6).map((match) => (
+            <button
+              key={match.id}
+              type="button"
+              className={s.result}
+              onClick={() => void store.approveReviewedRequest(match)}
+            >
               <Art url={match.artworkUrl} title={match.title} className={s.resultArt} />
               <span className={s.rowMain}>
                 <span className={s.rowTitle} style={{ display: 'block' }}>
                   {match.title}
+                  {match.explicit ? <span className={s.explicitTag}>E</span> : null}
                 </span>
                 <span className={s.rowSub} style={{ display: 'block' }}>
                   {[match.artistName, match.albumName].filter(Boolean).join(' · ')}
@@ -253,169 +418,165 @@ function ReviewPanel({ store }: { store: AppStore }) {
           ))}
         </div>
       ) : store.searchResults && !searching ? (
-        <p className={s.hint}>Nothing found. Try the song name and artist.</p>
+        <p className={s.hint}>Nada encontrado. Tente outro nome de música e artista.</p>
       ) : null}
     </li>
   )
 }
 
-function Queue({ store, state }: { store: AppStore; state: AppState }) {
+export function ActivityList({ entries }: { entries: LogEntry[] }) {
+  if (!entries.length) {
+    return <p className={s.hint}>Nenhum registro ainda.</p>
+  }
+  return (
+    <ul className={s.activityList}>
+      {entries.map((entry) => (
+        <li key={entry.id} className={cx(s.activityRow, entry.level === 'warn' && s.activityWarn, entry.level === 'error' && s.activityError)}>
+          <span className={s.activityTime}>
+            {new Date(entry.timestamp).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+          </span>
+          <span className={s.activityMsg}>{entry.message}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+export function Desk({ store, state }: { store: AppStore; state: AppState }) {
   const [confirmClear, setConfirmClear] = useState(false)
-  useEffect(() => {
-    if (!confirmClear) {
-      return
-    }
-    const timer = window.setTimeout(() => setConfirmClear(false), 3000)
-    return () => window.clearTimeout(timer)
-  }, [confirmClear])
-
   const queue = state.queue
-  const autoQueue = store.settingsDraft.player.autoQueue
-  const front = queue[0]
-  const frontCanPlay =
-    Boolean(front?.track) &&
-    !needsReview(front) &&
-    (front.handoffState === 'failed-dispatch' ||
-      (!autoQueue && !['sent-to-player', 'confirmed-playing'].includes(front.handoffState)))
-  const command = state.settings.twitch.requestCommand || '!request'
-  const pointsLive = state.channelPoints.phase === 'live'
+  const autoQueue = state.settings.player.autoQueue
+  const busy = Boolean(store.busyAction)
+  const recent = activityEntries(state.logs, 'requests').slice(0, 5)
 
-  const submit = (event: FormEvent) => {
+  const submitManual = (event: FormEvent) => {
     event.preventDefault()
     void store.submitManualRequest()
   }
 
   return (
-    <section className={s.queue} aria-label="Queue">
-      <div className={s.queueHeader}>
-        <span className={s.label} style={{ flex: 1 }}>
-          Up next{queue.length ? ` · ${queue.length}` : ''}
-        </span>
-        <Switch on={autoQueue} label="Auto-queue" onChange={(on) => void store.setAutoQueueEnabled(on)} />
-        {queue.length ? (
-          <button
-            type="button"
-            className={cx(s.btn, s.btnSmall, confirmClear ? s.btnWarn : s.btnGhost)}
-            onClick={() => {
-              if (confirmClear) {
-                setConfirmClear(false)
-                void store.wipeQueue()
-              } else {
-                setConfirmClear(true)
-              }
-            }}
-          >
-            {confirmClear ? 'Clear all?' : 'Clear'}
-          </button>
-        ) : null}
-      </div>
-
-      {queue.length ? (
-        <ol className={s.queueList}>
-          {queue.map((item, index) => [
-            <QueueRow
-              key={item.id}
-              item={item}
-              position={index + 1}
-              reviewing={store.reviewRequest?.id === item.id}
-              playNext={index === 0 && frontCanPlay}
-              onReview={store.reviewRequestById}
-              onRemove={store.removeQueueItemById}
-              onPlayNext={() => void store.dispatchFeaturedRequest()}
-            />,
-            store.reviewRequest?.id === item.id ? <ReviewPanel key={`${item.id}-review`} store={store} /> : null,
-          ])}
-        </ol>
-      ) : (
-        <p className={s.queueEmpty}>
-          The queue is clear. Viewers can request with <strong>{command}</strong>
-          {pointsLive ? (
-            <>
-              {' '}
-              or redeem <strong>{state.settings.channelPoints.title}</strong>
-            </>
-          ) : null}
-          .
-        </p>
-      )}
-
-      <form className={s.addForm} onSubmit={submit}>
-        <label className={s.srOnly} htmlFor="add-song">
-          Song to add
-        </label>
-        <input
-          id="add-song"
-          className={cx(s.input, s.addSong)}
-          value={store.manualQuery}
-          onChange={(event) => store.setManualQuery(event.target.value)}
-          placeholder="Add a song"
-        />
-        <label className={s.srOnly} htmlFor="add-for">
-          Requested by (optional)
-        </label>
-        <input
-          id="add-for"
-          className={cx(s.input, s.addFor)}
-          value={store.manualUser}
-          onChange={(event) => store.setManualUser(event.target.value)}
-          placeholder="for @viewer (optional)"
-        />
-        <button type="submit" className={s.btn} disabled={store.busyAction === 'manual-request'}>
-          Add
-        </button>
-      </form>
-    </section>
-  )
-}
-
-// ---- Activity -------------------------------------------------------------------
-
-function withHandles(message: string) {
-  return message.split(/(@[A-Za-z0-9_]+)/g).map((part, index) =>
-    part.startsWith('@') ? (
-      <span key={index} className={s.who}>
-        {part}
-      </span>
-    ) : (
-      part
-    ),
-  )
-}
-
-const timeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
-
-export const ActivityList = memo(function ActivityList({ entries }: { entries: LogEntry[] }) {
-  if (!entries.length) {
-    return <p className={s.hint}>Nothing here yet.</p>
-  }
-  return (
-    <ul className={s.activityList}>
-      {entries.map((entry) => (
-        <li key={entry.id} className={s.activityItem}>
-          <span className={s.activityTime}>{timeFormat.format(new Date(entry.timestamp))}</span>
-          <span className={cx(entry.level === 'warn' && s.activityWarn, entry.level === 'error' && s.activityError)}>
-            {withHandles(entry.message)}
-          </span>
-        </li>
-      ))}
-    </ul>
-  )
-})
-
-// ---- Desk -------------------------------------------------------------------
-
-export function Desk({ store, state }: { store: AppStore; state: AppState }) {
-  const recent = activityEntries(state.logs, 'requests').slice(0, 14)
-  return (
-    <div className={s.desk}>
+    <div className={s.page}>
       <NowPlaying store={store} state={state} />
-      <Queue store={store} state={state} />
-      <aside className={s.activity} aria-label="Recent activity">
-        <div className={s.label} style={{ paddingBottom: 8 }}>
-          Activity
+
+      <PaidRequestsPanel store={store} items={state.paidRequests} />
+
+      <section className={s.section} aria-label="Fila de pedidos">
+        <div className={s.sectionHead}>
+          <span className={s.label}>
+            Fila ({queue.length})
+          </span>
+          <div className={s.headControls}>
+            <Switch
+              on={autoQueue}
+              label="Auto-fila"
+              onChange={(checked) => void store.setAutoQueueEnabled(checked)}
+            />
+            {queue.length > 0 ? (
+              confirmClear ? (
+                <>
+                  <button
+                    type="button"
+                    className={cx(s.btn, s.btnSmall, s.btnWarn)}
+                    onClick={() => {
+                      setConfirmClear(false)
+                      void store.wipeQueue()
+                    }}
+                  >
+                    Confirmar limpeza
+                  </button>
+                  <button
+                    type="button"
+                    className={cx(s.btn, s.btnSmall, s.btnGhost)}
+                    onClick={() => setConfirmClear(false)}
+                  >
+                    Cancelar
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className={cx(s.btn, s.btnSmall, s.btnGhost)}
+                  disabled={busy}
+                  onClick={() => setConfirmClear(true)}
+                >
+                  Limpar fila
+                </button>
+              )
+            ) : null}
+          </div>
         </div>
-        <ActivityList entries={recent} />
-      </aside>
+
+        <form className={s.addForm} onSubmit={submitManual}>
+          <input
+            className={s.input}
+            value={store.manualQuery}
+            onChange={(event) => store.setManualQuery(event.target.value)}
+            placeholder="Adicionar música ou link (Apple Music, Spotify, YouTube)"
+            aria-label="Música ou link"
+          />
+          <input
+            className={cx(s.input, s.addUser)}
+            value={store.manualUser}
+            onChange={(event) => store.setManualUser(event.target.value)}
+            placeholder="@viewer"
+            aria-label="Quem pediu"
+          />
+          <button type="submit" className={cx(s.btn, s.btnPrimary)} disabled={busy}>
+            Adicionar
+          </button>
+        </form>
+
+        {queue.length ? (
+          <ul className={s.list}>
+            {queue.map((item, index) => {
+              const reviewing = store.reviewId === item.id
+              const canPlayNext =
+                index === 0 &&
+                !needsReview(item) &&
+                (item.handoffState === 'pending-match' ||
+                  item.handoffState === 'ready-to-send' ||
+                  item.handoffState === 'failed-dispatch')
+              return (
+                <div key={item.id}>
+                  <QueueRow
+                    item={item}
+                    position={index + 1}
+                    reviewing={reviewing}
+                    playNext={canPlayNext}
+                    onReview={store.reviewRequestById}
+                    onRemove={store.removeQueueItemById}
+                    onPlayNext={() => void store.dispatchFeaturedRequest()}
+                    onBlockTrack={(target) =>
+                      target.track &&
+                      void store.blockTrack(target.track.id, target.track.title, target.track.artistName)
+                    }
+                    onBlockArtist={(artist) => void store.blockArtist(artist)}
+                  />
+                  {reviewing ? <ReviewPanel store={store} /> : null}
+                </div>
+              )
+            })}
+          </ul>
+        ) : (
+          <div className={cx(s.card, s.cardPad)}>
+            <p className={s.hint}>
+              Fila vazia. Quando alguém digitar <code>{state.settings.twitch.requestCommand} nome da música</code> no chat, o pedido aparece aqui.
+            </p>
+          </div>
+        )}
+      </section>
+
+      {recent.length ? (
+        <section className={s.section} aria-label="Atividade recente">
+          <div className={s.sectionHead}>
+            <span className={s.label}>Atividade recente</span>
+            <button type="button" className={cx(s.btn, s.btnSmall, s.btnGhost)} onClick={() => store.setView('activity')}>
+              Ver tudo
+            </button>
+          </div>
+          <ActivityList entries={recent} />
+        </section>
+      ) : null}
     </div>
   )
 }

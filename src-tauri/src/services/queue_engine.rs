@@ -2,12 +2,15 @@ use std::collections::HashSet;
 
 use uuid::Uuid;
 
-use crate::models::{AppSettings, QueueHandoffState, QueueItem, ResolutionStatus, TrackMatch};
+use crate::models::{
+    AppSettings, QueueHandoffState, QueueItem, QueueTier, ResolutionStatus, TrackMatch,
+};
 
 pub fn normalize_text(value: &str) -> String {
     value
         .to_lowercase()
         .chars()
+        .map(fold_latin_char)
         .map(|character| {
             if character.is_ascii_alphanumeric() {
                 character
@@ -19,6 +22,19 @@ pub fn normalize_text(value: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn fold_latin_char(ch: char) -> char {
+    match ch {
+        'á' | 'à' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' => 'u',
+        'ç' => 'c',
+        'ñ' => 'n',
+        other => other,
+    }
 }
 
 /// Remove featuring markers ("feat", "featuring", "ft") from already
@@ -43,7 +59,7 @@ pub fn is_url(value: &str) -> bool {
 pub fn extract_apple_music_track_id(value: &str) -> Option<String> {
     let parsed = reqwest::Url::parse(value).ok()?;
     let hostname = parsed.host_str()?.to_lowercase();
-    if hostname != "music.apple.com" {
+    if hostname != "music.apple.com" && hostname != "geo.music.apple.com" {
         return None;
     }
 
@@ -73,30 +89,105 @@ pub fn validate_request(
     query: &str,
     is_privileged: bool,
 ) -> Result<(), String> {
+    validate_request_for_tier(
+        queue,
+        settings,
+        requested_by,
+        query,
+        is_privileged,
+        QueueTier::Normal,
+    )
+}
+
+pub fn validate_request_for_tier(
+    queue: &[QueueItem],
+    settings: &AppSettings,
+    requested_by: &str,
+    query: &str,
+    is_privileged: bool,
+    tier: QueueTier,
+) -> Result<(), String> {
     let normalized_query = query.trim();
     if normalized_query.is_empty() {
-        return Err("Please include a song title or artist.".to_string());
+        return Err("Informe o nome da música, artista ou link.".to_string());
+    }
+
+    let is_paid = matches!(tier, QueueTier::PixGg | QueueTier::Bits);
+
+    if !is_privileged && !is_paid && !settings.request_limits.requests_open {
+        return Err("Os pedidos de música estão fechados no momento.".to_string());
     }
 
     if !is_privileged && !settings.request_limits.allow_links && is_url(normalized_query) {
-        return Err("Links are disabled. Request by song title instead.".to_string());
+        return Err("Links estão desativados. Peça digitando o nome da música.".to_string());
     }
 
-    if !is_privileged && queue.len() >= settings.request_limits.max_queue_size as usize {
-        return Err("The request queue is full right now.".to_string());
+    if !is_privileged && !is_paid && queue.len() >= settings.request_limits.max_queue_size as usize {
+        return Err("A fila de pedidos está cheia no momento.".to_string());
     }
 
     let normalized_name = requested_by.to_lowercase();
     let user_requests = queue
         .iter()
         .filter(|item| item.requested_by.to_lowercase() == normalized_name)
-        .collect::<Vec<_>>();
+        .count();
 
-    if !is_privileged && user_requests.len() >= settings.request_limits.max_per_user as usize {
-        return Err(format!(
-            "You already have {} active request(s).",
-            settings.request_limits.max_per_user
-        ));
+    if !is_privileged {
+        let base_limit = match tier {
+            QueueTier::SubVip => settings.request_limits.max_per_user_sub_vip,
+            QueueTier::Normal => settings.request_limits.max_per_user,
+            QueueTier::Bits | QueueTier::PixGg => {
+                settings
+                    .request_limits
+                    .max_per_user_sub_vip
+                    .max(settings.request_limits.max_per_user)
+                    .saturating_add(settings.request_limits.paid_extra_slots)
+            }
+        } as usize;
+
+        if user_requests >= base_limit {
+            return Err(format!(
+                "Você já atingiu o limite de {base_limit} pedido(s) ativo(s) na fila."
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// Checks explicit, artist, and track moderation rules.
+pub fn check_moderation(settings: &AppSettings, track: &TrackMatch) -> Result<(), String> {
+    if settings.moderation.block_explicit && track.explicit {
+        return Err("Faixas explícitas estão bloqueadas no momento.".to_string());
+    }
+
+    let track_artist = normalize_text(&track.artist_name);
+    for blocked_artist in &settings.moderation.blocked_artists {
+        let needle = normalize_text(blocked_artist);
+        if !needle.is_empty()
+            && (track_artist == needle || track_artist.contains(&needle))
+        {
+            return Err(format!(
+                "O artista \"{}\" está bloqueado na live.",
+                track.artist_name
+            ));
+        }
+    }
+
+    let track_title = strip_featuring(&normalize_text(&track.title));
+    for blocked in &settings.moderation.blocked_tracks {
+        if let Some(blocked_id) = blocked.id.as_deref() {
+            if !blocked_id.trim().is_empty() && blocked_id.trim() == track.id {
+                return Err("Essa música está bloqueada na live.".to_string());
+            }
+        }
+        let blocked_title = strip_featuring(&normalize_text(&blocked.title));
+        let blocked_artist = normalize_text(&blocked.artist);
+        if !blocked_title.is_empty() && track_title == blocked_title {
+            if blocked_artist.is_empty() || track_artist.contains(&blocked_artist) {
+                return Err("Essa música está bloqueada na live.".to_string());
+            }
+        }
     }
 
     Ok(())
@@ -108,13 +199,17 @@ pub fn ensure_track_allowed(
     track: &TrackMatch,
     is_privileged: bool,
 ) -> Result<(), String> {
+    if !is_privileged {
+        check_moderation(settings, track)?;
+    }
+
     if !is_privileged
         && !settings.request_limits.allow_duplicates
         && queue.iter().any(|item| {
             item.track.as_ref().map(|entry| entry.id.as_str()) == Some(track.id.as_str())
         })
     {
-        return Err("That song is already in the queue.".to_string());
+        return Err("Essa música já está na fila.".to_string());
     }
 
     if !is_privileged {
@@ -122,7 +217,7 @@ pub fn ensure_track_allowed(
             let max_duration_ms = settings.request_limits.max_track_minutes as i64 * 60 * 1000;
             if duration_ms > max_duration_ms {
                 return Err(format!(
-                    "Songs longer than {} minutes are blocked.",
+                    "Músicas com mais de {} minutos estão bloqueadas.",
                     settings.request_limits.max_track_minutes
                 ));
             }
@@ -132,10 +227,46 @@ pub fn ensure_track_allowed(
     Ok(())
 }
 
+/// Inserts a queue item respecting priority tiers (`PixGg > Bits > SubVip > Normal`).
+/// Items already sent to Apple Music (`SentToPlayer` / `ConfirmedPlaying`) stay pinned at the front.
+pub fn insert_with_priority(queue: &mut Vec<QueueItem>, item: QueueItem) -> usize {
+    let insert_at = queue
+        .iter()
+        .position(|existing| {
+            !matches!(
+                existing.handoff_state,
+                QueueHandoffState::SentToPlayer | QueueHandoffState::ConfirmedPlaying
+            ) && existing.tier < item.tier
+        })
+        .unwrap_or(queue.len());
+    queue.insert(insert_at, item);
+    insert_at
+}
+
 pub fn build_queue_item(
     requested_by: &str,
     query: &str,
     source: &str,
+    track: Option<TrackMatch>,
+    match_confidence: Option<f32>,
+) -> QueueItem {
+    build_queue_item_with_tier(
+        requested_by,
+        query,
+        source,
+        QueueTier::Normal,
+        None,
+        track,
+        match_confidence,
+    )
+}
+
+pub fn build_queue_item_with_tier(
+    requested_by: &str,
+    query: &str,
+    source: &str,
+    tier: QueueTier,
+    paid_amount_label: Option<String>,
     track: Option<TrackMatch>,
     match_confidence: Option<f32>,
 ) -> QueueItem {
@@ -156,6 +287,9 @@ pub fn build_queue_item(
         query: query.trim().to_string(),
         submitted_at: crate::models::now_iso(),
         source: source.to_string(),
+        tier,
+        paid_amount_label,
+        explicit_restricted: false,
         resolution,
         resolved_track_url: track.as_ref().map(|entry| entry.url.clone()),
         match_confidence,
@@ -191,14 +325,10 @@ const QUEUE_REPLY_MAX_LEN: usize = 400;
 /// How many upcoming titles to preview in the `!queue` reply.
 const QUEUE_PREVIEW_COUNT: usize = 3;
 
-/// Formats the reply for the `!queue` chat command: the requester's
-/// position(s) (matched case-insensitively against `requested_by`, same as
-/// `remove_latest_request_by_user`) plus a short preview of the next few
-/// titles. Pure and side-effect free so it can be unit tested without an
-/// `AppContext`.
+/// Formats the reply for the `!queue` chat command in pt-BR.
 pub fn format_queue_reply(queue: &[QueueItem], requested_by: &str) -> String {
     if queue.is_empty() {
-        return "The request queue is empty.".to_string();
+        return "A fila de pedidos está vazia.".to_string();
     }
 
     let normalized_name = requested_by.to_lowercase();
@@ -212,7 +342,7 @@ pub fn format_queue_reply(queue: &[QueueItem], requested_by: &str) -> String {
 
     let prefix = if positions.is_empty() {
         format!(
-            "The queue has {total} request{}.",
+            "A fila tem {total} pedido{}.",
             if total == 1 { "" } else { "s" }
         )
     } else {
@@ -221,7 +351,7 @@ pub fn format_queue_reply(queue: &[QueueItem], requested_by: &str) -> String {
             .map(|position| format!("#{position}"))
             .collect::<Vec<_>>()
             .join(", ");
-        format!("You're {position_labels} of {total} in the queue.")
+        format!("Você está em {position_labels} de {total} na fila.")
     };
 
     let titles: Vec<&str> = queue
@@ -230,9 +360,6 @@ pub fn format_queue_reply(queue: &[QueueItem], requested_by: &str) -> String {
         .map(queue_preview_title)
         .collect();
 
-    // Prefer dropping preview titles over hard-truncating mid-sentence; only
-    // fall back to a hard character cutoff if even the bare prefix (e.g. a
-    // requester with many positions) is too long.
     for preview_count in (0..=titles.len()).rev() {
         let reply = build_queue_reply(&prefix, &titles[..preview_count]);
         if reply.chars().count() <= QUEUE_REPLY_MAX_LEN {
@@ -255,7 +382,7 @@ fn build_queue_reply(prefix: &str, titles: &[&str]) -> String {
     if titles.is_empty() {
         return prefix.to_string();
     }
-    format!("{prefix} Up next: {}.", titles.join(", "))
+    format!("{prefix} A seguir: {}.", titles.join(", "))
 }
 
 fn truncate_chars(value: &str, max_len: usize) -> String {
@@ -539,7 +666,7 @@ mod tests {
 
     #[test]
     fn format_queue_reply_reports_empty_queue() {
-        assert_eq!(format_queue_reply(&[], "viewer"), "The request queue is empty.");
+        assert_eq!(format_queue_reply(&[], "viewer"), "A fila de pedidos está vazia.");
     }
 
     #[test]
@@ -555,7 +682,7 @@ mod tests {
         let reply = format_queue_reply(&queue, "Bob");
         assert_eq!(
             reply,
-            "You're #2 of 5 in the queue. Up next: Song A, Song B, Song C."
+            "Você está em #2 de 5 na fila. A seguir: Song A, Song B, Song C."
         );
     }
 
@@ -563,7 +690,7 @@ mod tests {
     fn format_queue_reply_matches_requested_by_case_insensitively() {
         let queue = vec![queue_item("ViewerOne", "song a", Some("Song A"))];
         let reply = format_queue_reply(&queue, "viewerone");
-        assert!(reply.starts_with("You're #1 of 1 in the queue."));
+        assert!(reply.starts_with("Você está em #1 de 1 na fila."));
     }
 
     #[test]
@@ -575,7 +702,7 @@ mod tests {
         ];
 
         let reply = format_queue_reply(&queue, "bob");
-        assert!(reply.starts_with("You're #1, #3 of 3 in the queue."));
+        assert!(reply.starts_with("Você está em #1, #3 de 3 na fila."));
     }
 
     #[test]
@@ -586,7 +713,7 @@ mod tests {
         ];
 
         let reply = format_queue_reply(&queue, "carol");
-        assert_eq!(reply, "The queue has 2 requests. Up next: Song A, Song B.");
+        assert_eq!(reply, "A fila tem 2 pedidos. A seguir: Song A, Song B.");
     }
 
     #[test]
@@ -595,15 +722,12 @@ mod tests {
         let reply = format_queue_reply(&queue, "carol");
         assert_eq!(
             reply,
-            "The queue has 1 request. Up next: some unmatched query."
+            "A fila tem 1 pedido. A seguir: some unmatched query."
         );
     }
 
     #[test]
     fn format_queue_reply_stays_under_twitch_length_budget() {
-        // A requester with many positions makes the "You're #1, #2, ..."
-        // prefix alone exceed the reply budget; the function should hard
-        // truncate rather than return an oversized message.
         let queue = (0..200)
             .map(|index| queue_item("chatty_viewer", &format!("song {index}"), None))
             .collect::<Vec<_>>();
@@ -619,8 +743,46 @@ mod tests {
         let queue = vec![queue_item("Alice", "song a", Some(&long_title))];
 
         let reply = format_queue_reply(&queue, "someone_else");
-        // The preview would blow the length budget, so it should be dropped
-        // entirely rather than truncated mid-title.
-        assert_eq!(reply, "The queue has 1 request.");
+        assert_eq!(reply, "A fila tem 1 pedido.");
+    }
+
+    #[test]
+    fn priority_insertion_orders_pixgg_over_bits_over_subvip_over_normal() {
+        let mut queue = Vec::new();
+        let mut sent = build_queue_item_with_tier("sent", "s", "twitch", QueueTier::Normal, None, None, None);
+        sent.handoff_state = QueueHandoffState::SentToPlayer;
+        queue.push(sent);
+
+        let normal = build_queue_item_with_tier("norm", "n", "twitch", QueueTier::Normal, None, None, None);
+        let sub = build_queue_item_with_tier("sub", "s", "twitch", QueueTier::SubVip, None, None, None);
+        let bits = build_queue_item_with_tier("bits", "b", "bits", QueueTier::Bits, None, None, None);
+        let pix = build_queue_item_with_tier("pix", "p", "pixgg", QueueTier::PixGg, None, None, None);
+
+        insert_with_priority(&mut queue, normal);
+        insert_with_priority(&mut queue, sub);
+        insert_with_priority(&mut queue, bits);
+        insert_with_priority(&mut queue, pix);
+
+        let order: Vec<&str> = queue.iter().map(|i| i.requested_by.as_str()).collect();
+        assert_eq!(order, vec!["sent", "pix", "bits", "sub", "norm"]);
+    }
+
+    #[test]
+    fn sub_vip_gets_higher_limit_and_explicit_is_allowed_by_default() {
+        let settings = AppSettings::default();
+        assert!(!settings.moderation.block_explicit);
+        assert_eq!(settings.request_limits.max_per_user, 3);
+        assert_eq!(settings.request_limits.max_per_user_sub_vip, 6);
+
+        let three_items: Vec<QueueItem> = (0..3)
+            .map(|i| queue_item("luna", &format!("q{i}"), None))
+            .collect();
+        assert!(validate_request_for_tier(&three_items, &settings, "luna", "q4", false, QueueTier::Normal).is_err());
+        assert!(validate_request_for_tier(&three_items, &settings, "luna", "q4", false, QueueTier::SubVip).is_ok());
+
+        let mut explicit_track = long_track("99");
+        explicit_track.duration_ms = Some(180_000);
+        explicit_track.explicit = true;
+        assert!(check_moderation(&settings, &explicit_track).is_ok());
     }
 }

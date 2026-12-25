@@ -31,16 +31,50 @@ impl AppleCatalog {
         query: &str,
         settings: &AppleMusicSettings,
     ) -> Result<Option<TrackMatch>> {
-        if is_url(query) {
-            let track_id = match extract_apple_music_track_id(query) {
+        self.search_top_track_with_policy(query, settings, false).await
+    }
+
+    pub async fn search_top_track_with_policy(
+        &self,
+        query: &str,
+        settings: &AppleMusicSettings,
+        block_explicit: bool,
+    ) -> Result<Option<TrackMatch>> {
+        let mut effective_query = query.trim().to_string();
+
+        if let Some(link) = crate::services::link_resolver::parse_supported_link(&effective_query) {
+            match link.kind {
+                crate::services::link_resolver::LinkKind::AppleMusic => {
+                    return self
+                        .lookup_track_by_id(&link.track_or_video_id, settings)
+                        .await;
+                }
+                crate::services::link_resolver::LinkKind::Spotify
+                | crate::services::link_resolver::LinkKind::YouTube
+                | crate::services::link_resolver::LinkKind::YouTubeMusic => {
+                    let Some(resolved) =
+                        crate::services::link_resolver::resolve_external_link_to_query(
+                            &self.client,
+                            &link,
+                        )
+                        .await
+                    else {
+                        return Ok(None);
+                    };
+                    effective_query = resolved;
+                }
+            }
+        } else if is_url(&effective_query) {
+            let track_id = match extract_apple_music_track_id(&effective_query) {
                 Some(track_id) => track_id,
                 None => return Ok(None),
             };
-
             return self.lookup_track_by_id(&track_id, settings).await;
         }
 
-        let results = self.search_tracks(query, settings).await?;
+        let results = self
+            .search_tracks_with_policy(&effective_query, settings, block_explicit)
+            .await?;
         Ok(results.into_iter().next())
     }
 
@@ -76,20 +110,29 @@ impl AppleCatalog {
         query: &str,
         settings: &AppleMusicSettings,
     ) -> Result<Vec<TrackMatch>> {
-        let mut matches = self.fetch_itunes_tracks(query, settings).await?;
+        self.search_tracks_with_policy(query, settings, false).await
+    }
+
+    pub async fn search_tracks_with_policy(
+        &self,
+        query: &str,
+        settings: &AppleMusicSettings,
+        block_explicit: bool,
+    ) -> Result<Vec<TrackMatch>> {
+        let mut matches = self
+            .fetch_itunes_tracks(query, settings, block_explicit)
+            .await?;
         if matches.is_empty() {
             let mut web = self.fetch_web_search_tracks(query, settings).await?;
             if let Some(first) = web.first_mut() {
                 self.fill_in_details(first, settings).await;
             }
+            if block_explicit {
+                web.retain(|track| !track.explicit);
+            }
             return Ok(web);
         }
 
-        // The search API sometimes leaves the song out entirely: originals
-        // with only covers listed (seen with explicit tracks) and new
-        // releases (seen with "Push Up" by Sullivan King, T-Pain & Zoey808).
-        // When the best pick doesn't fit the request, ask the Apple Music
-        // site search, which does list them. The page is large, so only then.
         if !is_confident(query, &matches) {
             let web = self
                 .fetch_web_search_tracks(query, settings)
@@ -97,8 +140,10 @@ impl AppleCatalog {
                 .unwrap_or_default();
             if let Some(mut better) = pick_web_result(query, &matches[0], web) {
                 self.fill_in_details(&mut better, settings).await;
-                matches.retain(|track| track.id != better.id);
-                matches.insert(0, better);
+                if !(block_explicit && better.explicit) {
+                    matches.retain(|track| track.id != better.id);
+                    matches.insert(0, better);
+                }
             }
         }
 
@@ -117,6 +162,7 @@ impl AppleCatalog {
         &self,
         query: &str,
         settings: &AppleMusicSettings,
+        block_explicit: bool,
     ) -> Result<Vec<TrackMatch>> {
         let mut url = reqwest::Url::parse(ITUNES_SEARCH_BASE)?;
         url.query_pairs_mut()
@@ -125,7 +171,7 @@ impl AppleCatalog {
             .append_pair("media", "music")
             .append_pair("entity", "song")
             .append_pair("limit", "25")
-            .append_pair("explicit", "Yes");
+            .append_pair("explicit", if block_explicit { "No" } else { "Yes" });
 
         let response = self.client.get(url).send().await?;
         let response = response
@@ -139,6 +185,16 @@ impl AppleCatalog {
             .filter(|song| {
                 song.wrapper_type.as_deref() == Some("track")
                     && song.kind.as_deref() == Some("song")
+            })
+            .filter(|song| {
+                if block_explicit {
+                    !song
+                        .track_explicitness
+                        .as_deref()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("explicit"))
+                } else {
+                    true
+                }
             })
             .filter_map(|song| {
                 let score = score_track(query, &song);
@@ -204,6 +260,8 @@ impl AppleCatalog {
                 duration_ms: None,
                 url,
                 artwork_url: None,
+                explicit: false,
+                is_cleaned: false,
             });
         }
 
@@ -261,6 +319,7 @@ struct ItunesSong {
     track_time_millis: Option<i64>,
     artwork_url100: Option<String>,
     primary_genre_name: Option<String>,
+    track_explicitness: Option<String>,
 }
 
 impl ItunesSong {
@@ -274,6 +333,14 @@ impl ItunesSong {
             .artist_name
             .unwrap_or_else(|| "Unknown artist".to_string());
         let album = self.collection_name.unwrap_or_default();
+        let explicit = self
+            .track_explicitness
+            .as_deref()
+            .is_some_and(|e| e.eq_ignore_ascii_case("explicit"));
+        let is_cleaned = self
+            .track_explicitness
+            .as_deref()
+            .is_some_and(|e| e.eq_ignore_ascii_case("cleaned"));
 
         Some(TrackMatch {
             id: track_id.to_string(),
@@ -283,6 +350,8 @@ impl ItunesSong {
             duration_ms: self.track_time_millis,
             url: build_track_url(track_id, collection_id, &title, &album, storefront),
             artwork_url: self.artwork_url100,
+            explicit,
+            is_cleaned,
         })
     }
 }
@@ -295,7 +364,7 @@ fn build_track_url(
     storefront: &str,
 ) -> String {
     let storefront = if storefront.trim().is_empty() {
-        "us"
+        crate::branding::DEFAULT_STOREFRONT
     } else {
         storefront
     };
@@ -320,10 +389,7 @@ fn slugify(value: &str) -> String {
     }
 }
 
-/// Markers that identify karaoke/cover/tribute recordings. These regularly
-/// carry the requested artist's name in their own title (e.g. "Human Nature
-/// Michael Jackson" by a karaoke act), which otherwise wins exact-title
-/// bonuses over the real song.
+/// Markers that identify karaoke/cover/tribute/troll recordings.
 const IMITATION_MARKERS: &[&str] = &[
     "karaoke",
     "originally performed",
@@ -340,6 +406,13 @@ const IMITATION_MARKERS: &[&str] = &[
     "kidz bop",
     "music box version",
     "8 bit",
+    "sped up",
+    "slowed",
+    "nightcore",
+    "8d audio",
+    "piano version",
+    "acoustic cover",
+    "chipmunk",
 ];
 
 fn imitation_penalty(query_normalized: &str, title: &str, artist: &str, album: &str) -> i32 {
@@ -493,6 +566,13 @@ fn score_track(query: &str, song: &ItunesSong) -> i32 {
         .any(|word| query_normalized.split_whitespace().any(|token| token == *word));
     if score == 0 && !wants_cover && is_cover(&title, &artist, &album) {
         score -= 600;
+    }
+
+    // Always prefer the explicit version over a cleaned/radio-edit version when both exist.
+    match song.track_explicitness.as_deref() {
+        Some(value) if value.eq_ignore_ascii_case("explicit") => score += 140,
+        Some(value) if value.eq_ignore_ascii_case("cleaned") => score -= 120,
+        _ => {}
     }
 
     if title == query_normalized {
@@ -884,5 +964,30 @@ mod tests {
             parsed,
             Some(("Overqualified".to_string(), "Durand Bernarr".to_string()))
         );
+    }
+
+    #[test]
+    fn prefers_explicit_over_cleaned_version_when_both_exist() {
+        let cleaned = ItunesSong {
+            wrapper_type: Some("track".to_string()),
+            kind: Some("song".to_string()),
+            track_name: Some("HUMBLE.".to_string()),
+            artist_name: Some("Kendrick Lamar".to_string()),
+            collection_name: Some("DAMN.".to_string()),
+            track_explicitness: Some("cleaned".to_string()),
+            ..Default::default()
+        };
+        let explicit = ItunesSong {
+            wrapper_type: Some("track".to_string()),
+            kind: Some("song".to_string()),
+            track_name: Some("HUMBLE.".to_string()),
+            artist_name: Some("Kendrick Lamar".to_string()),
+            collection_name: Some("DAMN.".to_string()),
+            track_explicitness: Some("explicit".to_string()),
+            ..Default::default()
+        };
+
+        let query = "humble kendrick lamar";
+        assert!(score_track(query, &explicit) > score_track(query, &cleaned));
     }
 }

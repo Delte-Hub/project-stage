@@ -476,6 +476,16 @@
           case 'skip':
             await music.skipToNextItem()
             return done(true, 'Skipped to the next item.')
+          case 'saveToPlaylist': {
+            const payload = JSON.parse(id || '{}')
+            const songId = String(payload.songId || '').trim()
+            const playlistName = String(payload.playlistName || 'Pedidos da Live').trim()
+            if (!songId || !playlistName) {
+              return done(false, 'Dados insuficientes para salvar na playlist.')
+            }
+            const saved = await saveSongToLibraryPlaylist(music, songId, playlistName)
+            return done(true, saved)
+          }
           case 'previous':
             await music.skipToPreviousItem()
             return done(true, 'Skipped to the previous item.')
@@ -483,9 +493,100 @@
             return done(false, 'Unknown bridge operation: ' + op)
         }
       } catch (error) {
-        return done(false, error && error.message ? error.message : error)
+        const code = String((error && (error.errorCode || error.code || error.name)) || '')
+        const msg = String((error && (error.description || error.message)) || error || '')
+        const combined = (code + ' ' + msg).trim()
+        const lower = combined.toLowerCase()
+        if (
+          lower.includes('restrict') ||
+          lower.includes('explicit') ||
+          lower.includes('content_restricted') ||
+          lower.includes('age') ||
+          lower.includes('parental')
+        ) {
+          return done(false, 'CONTENT_RESTRICTED: ' + combined)
+        }
+        return done(false, msg || combined)
       }
     },
+  }
+
+  let cachedPlaylistMap = Object.create(null)
+
+  async function musicApiFetch(music, path, options) {
+    const devToken = music.developerToken || (music.api && music.api.developerToken) || ''
+    const userToken = music.musicUserToken || (music.api && music.api.musicUserToken) || ''
+    if (!devToken || !userToken) {
+      throw new Error('Sessão MusicKit sem token de biblioteca. Faça login no player do Apple Music.')
+    }
+    const headers = Object.assign(
+      {
+        Authorization: 'Bearer ' + devToken,
+        'Music-User-Token': userToken,
+        'Content-Type': 'application/json',
+      },
+      (options && options.headers) || {},
+    )
+    const response = await fetch('https://api.music.apple.com' + path, {
+      method: (options && options.method) || 'GET',
+      headers,
+      body: options && options.body ? JSON.stringify(options.body) : undefined,
+    })
+    if (!response.ok) {
+      throw new Error('Apple Music Library API retornou HTTP ' + response.status)
+    }
+    if (response.status === 204) {
+      return {}
+    }
+    return response.json().catch(() => ({}))
+  }
+
+  async function ensureLibraryPlaylist(music, playlistName) {
+    const key = playlistName.toLowerCase()
+    if (cachedPlaylistMap[key]) {
+      return cachedPlaylistMap[key]
+    }
+    const list = await musicApiFetch(music, '/v1/me/library/playlists?limit=100')
+    const found = Array.isArray(list.data)
+      ? list.data.find(
+          (pl) =>
+            pl &&
+            pl.attributes &&
+            typeof pl.attributes.name === 'string' &&
+            pl.attributes.name.trim().toLowerCase() === key,
+        )
+      : null
+    if (found && found.id) {
+      cachedPlaylistMap[key] = found.id
+      return found.id
+    }
+    const created = await musicApiFetch(music, '/v1/me/library/playlists', {
+      method: 'POST',
+      body: {
+        attributes: {
+          name: playlistName,
+          description: 'Músicas pedidas na live (Project Stage)',
+        },
+      },
+    })
+    const createdId =
+      created && Array.isArray(created.data) && created.data[0] && created.data[0].id
+    if (!createdId) {
+      throw new Error('Não consegui criar a playlist "' + playlistName + '" no Apple Music.')
+    }
+    cachedPlaylistMap[key] = createdId
+    return createdId
+  }
+
+  async function saveSongToLibraryPlaylist(music, songId, playlistName) {
+    const playlistId = await ensureLibraryPlaylist(music, playlistName)
+    await musicApiFetch(music, '/v1/me/library/playlists/' + encodeURIComponent(playlistId) + '/tracks', {
+      method: 'POST',
+      body: {
+        data: [{ id: songId, type: 'songs' }],
+      },
+    })
+    return 'Salva na playlist "' + playlistName + '".'
   }
 
   let eventsAttached = false

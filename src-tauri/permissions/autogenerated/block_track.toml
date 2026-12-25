@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-block-track"
+description = "Enables the block_track command without any pre-configured scope."
+commands.allow = ["block_track"]
+
+[[permission]]
+identifier = "deny-block-track"
+description = "Denies the block_track command without any pre-configured scope."
+commands.deny = ["block_track"]

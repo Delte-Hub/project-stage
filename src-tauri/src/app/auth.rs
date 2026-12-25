@@ -17,15 +17,29 @@ fn now_secs() -> i64 {
 }
 
 impl AppContext {
+    pub async fn effective_twitch_client_id(&self) -> Option<String> {
+        let override_id = self
+            .persisted
+            .read()
+            .await
+            .settings
+            .twitch
+            .client_id_override
+            .clone();
+        twitch_auth::effective_client_id(&override_id)
+    }
+
     /// Starts signing in `slot`: asks Twitch for a code the user enters at
     /// twitch.tv/activate, then polls in the background until they do.
     pub async fn begin_sign_in(self: &Arc<Self>, slot: AuthSlot) -> Result<AppState> {
-        let client_id = twitch_auth::client_id()
-            .ok_or_else(|| anyhow!("Sign in with Twitch isn't set up in this build."))?;
+        let client_id = self
+            .effective_twitch_client_id()
+            .await
+            .ok_or_else(|| anyhow!("Client ID da Twitch não configurado."))?;
         self.cancel_sign_in_task().await;
 
         let scopes = twitch_auth::scopes_for(slot);
-        let device = twitch_auth::request_device_code(&self.http, client_id, scopes).await?;
+        let device = twitch_auth::request_device_code(&self.http, &client_id, scopes).await?;
 
         {
             let mut runtime = self.runtime.write().await;
@@ -51,7 +65,7 @@ impl AppContext {
     async fn poll_sign_in(
         self: Arc<Self>,
         slot: AuthSlot,
-        client_id: &'static str,
+        client_id: String,
         scopes: &'static str,
         device: twitch_auth::DeviceAuthorization,
     ) {
@@ -61,25 +75,25 @@ impl AppContext {
         loop {
             tokio::time::sleep(interval).await;
             if now_secs() > deadline {
-                self.fail_sign_in("The sign-in code expired. Start again when you're ready.")
+                self.fail_sign_in("O código de login expirou. Clique em entrar para gerar outro.")
                     .await;
                 return;
             }
 
-            match twitch_auth::poll_device_token(&self.http, client_id, scopes, &device.device_code)
+            match twitch_auth::poll_device_token(&self.http, &client_id, scopes, &device.device_code)
                 .await
             {
                 Ok(TokenPoll::Pending) => {}
                 Ok(TokenPoll::SlowDown) => interval += Duration::from_secs(5),
                 Ok(TokenPoll::Granted(grant)) => {
                     if let Err(error) = self.complete_sign_in(slot, grant).await {
-                        self.fail_sign_in(&format!("Signing in didn't finish: {error}"))
+                        self.fail_sign_in(&format!("Não foi possível concluir o login: {error}"))
                             .await;
                     }
                     return;
                 }
                 Ok(TokenPoll::Expired) => {
-                    self.fail_sign_in("The sign-in code expired. Start again when you're ready.")
+                    self.fail_sign_in("O código de login expirou. Clique em entrar para gerar outro.")
                         .await;
                     return;
                 }
@@ -180,16 +194,16 @@ impl AppContext {
 
         if let Some(account) = removed.as_ref() {
             // Best effort: the local copy is already gone either way.
-            if let Some(client_id) = twitch_auth::client_id() {
+            if let Some(client_id) = self.effective_twitch_client_id().await {
                 let http = self.http.clone();
                 let token = account.access_token.clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = twitch_auth::revoke(&http, client_id, &token).await;
+                    let _ = twitch_auth::revoke(&http, &client_id, &token).await;
                 });
             }
             self.add_log(
                 LogLevel::Info,
-                format!("Signed out @{} ({}).", account.login, slot.label()),
+                format!("Conta @{} ({}) desconectada da Twitch.", account.login, slot.label()),
             )
             .await;
         }
@@ -226,7 +240,7 @@ impl AppContext {
             .auth
             .slot(slot)
             .cloned()
-            .ok_or_else(|| anyhow!("The {} account isn't signed in.", slot.label()))?;
+            .ok_or_else(|| anyhow!("A conta {} não está conectada.", slot.label()))?;
         if current.expires_at - now_secs() > REFRESH_MARGIN_SECS {
             return Ok(current.access_token);
         }
@@ -244,7 +258,7 @@ impl AppContext {
             .auth
             .slot(slot)
             .cloned()
-            .ok_or_else(|| anyhow!("The {} account isn't signed in.", slot.label()))?;
+            .ok_or_else(|| anyhow!("A conta {} não está conectada.", slot.label()))?;
         if current.access_token != stale_token {
             return Ok(current.access_token);
         }
@@ -253,10 +267,12 @@ impl AppContext {
 
     /// Caller must hold `auth_refresh_lock`.
     async fn refresh_locked(&self, slot: AuthSlot, current: &TwitchAuth) -> Result<String> {
-        let client_id = twitch_auth::client_id()
-            .ok_or_else(|| anyhow!("Sign in with Twitch isn't set up in this build."))?;
+        let client_id = self
+            .effective_twitch_client_id()
+            .await
+            .ok_or_else(|| anyhow!("Client ID da Twitch não configurado."))?;
 
-        match twitch_auth::refresh(&self.http, client_id, &current.refresh_token).await {
+        match twitch_auth::refresh(&self.http, &client_id, &current.refresh_token).await {
             Ok(grant) => {
                 let access = grant.access_token.clone();
                 if let Some(account) = self.persisted.write().await.auth.slot_mut(slot).as_mut() {
@@ -274,7 +290,7 @@ impl AppContext {
             Err(RefreshError::Invalid) => {
                 *self.persisted.write().await.auth.slot_mut(slot) = None;
                 let message = format!(
-                    "Your Twitch sign-in for @{} expired. Sign in again to keep the {} connected.",
+                    "O login da Twitch de @{} expirou. Entre novamente para manter a conta {} conectada.",
                     current.login,
                     slot.label()
                 );
@@ -325,7 +341,7 @@ impl AppContext {
             })
         };
         AuthSummary {
-            available: twitch_auth::client_id().is_some(),
+            available: twitch_auth::effective_client_id(&persisted.settings.twitch.client_id_override).is_some(),
             bot: account(AuthSlot::Bot),
             broadcaster: account(AuthSlot::Broadcaster),
             pending: runtime.pending_sign_in.clone(),
@@ -336,13 +352,13 @@ impl AppContext {
     /// Opens Twitch's activation page for the pending sign-in.
     pub async fn open_sign_in_page(&self) -> CommandResult {
         let Some(pending) = self.runtime.read().await.pending_sign_in.clone() else {
-            return CommandResult::error("There's no sign-in waiting for a code.");
+            return CommandResult::error("Nenhum login aguardando código no momento.");
         };
         if !twitch_auth::is_twitch_activation_url(&pending.verification_uri) {
-            return CommandResult::error("Twitch sent an unexpected sign-in address.");
+            return CommandResult::error("A Twitch retornou um endereço de ativação inesperado.");
         }
         match window_shell::open_twitch_activation(&pending.verification_uri) {
-            Ok(()) => CommandResult::ok("Opened Twitch in your browser."),
+            Ok(()) => CommandResult::ok("Página da Twitch aberta no navegador."),
             Err(error) => CommandResult::error(error.to_string()),
         }
     }

@@ -11,7 +11,6 @@ use crate::{
     services::{
         channel_points::{self, HelixAuth, HelixError, Redemption, RewardSpec},
         eventsub::{self, SessionEnd},
-        twitch_auth,
     },
 };
 
@@ -183,16 +182,18 @@ impl AppContext {
     /// Twitch rejects it.
     async fn with_broadcaster<T, F, Fut>(&self, call: F) -> Result<T, HelixError>
     where
-        F: Fn(&'static str, String) -> Fut,
+        F: Fn(String, String) -> Fut,
         Fut: Future<Output = Result<T, HelixError>>,
     {
-        let client_id = twitch_auth::client_id()
-            .ok_or_else(|| HelixError::SignIn("Sign in with Twitch isn't set up in this build.".into()))?;
+        let client_id = self
+            .effective_twitch_client_id()
+            .await
+            .ok_or_else(|| HelixError::SignIn("Client ID da Twitch não configurado.".into()))?;
         let token = self
             .access_token(AuthSlot::Broadcaster)
             .await
             .map_err(sign_in_error)?;
-        match call(client_id, token.clone()).await {
+        match call(client_id.clone(), token.clone()).await {
             Err(HelixError::Unauthorized) => {
                 let fresh = self
                     .refresh_after_rejection(AuthSlot::Broadcaster, &token)
@@ -227,7 +228,7 @@ impl AppContext {
         if let Some(reward_id) = owned {
             let updated = self
                 .with_broadcaster(|client_id, token| async move {
-                    let auth = HelixAuth { client_id, token: &token };
+                    let auth = HelixAuth { client_id: &client_id, token: &token };
                     channel_points::update_reward(http, &auth, broadcaster_id, reward_id, spec).await
                 })
                 .await;
@@ -241,7 +242,7 @@ impl AppContext {
 
         let reward_id = self
             .with_broadcaster(|client_id, token| async move {
-                let auth = HelixAuth { client_id, token: &token };
+                let auth = HelixAuth { client_id: &client_id, token: &token };
                 channel_points::create_reward(http, &auth, broadcaster_id, spec).await
             })
             .await?;
@@ -273,7 +274,7 @@ impl AppContext {
         let broadcaster_id = account.user_id.as_str();
         let result = self
             .with_broadcaster(|client_id, token| async move {
-                let auth = HelixAuth { client_id, token: &token };
+                let auth = HelixAuth { client_id: &client_id, token: &token };
                 channel_points::disable_reward(http, &auth, broadcaster_id, reward_id).await
             })
             .await;
@@ -443,7 +444,7 @@ impl AppContext {
         let http = &self.http;
         let session_id = session_id.as_str();
         self.with_broadcaster(|client_id, token| async move {
-            let auth = HelixAuth { client_id, token: &token };
+            let auth = HelixAuth { client_id: &client_id, token: &token };
             channel_points::subscribe_redemptions(http, &auth, broadcaster_id, reward_id, session_id)
                 .await
         })
@@ -461,7 +462,7 @@ impl AppContext {
         let http = &self.http;
         let waiting = self
             .with_broadcaster(|client_id, token| async move {
-                let auth = HelixAuth { client_id, token: &token };
+                let auth = HelixAuth { client_id: &client_id, token: &token };
                 channel_points::unfulfilled_redemptions(http, &auth, broadcaster_id, reward_id).await
             })
             .await;
@@ -552,7 +553,7 @@ impl AppContext {
         let redemption_id = redemption.id.as_str();
         let settled = self
             .with_broadcaster(|client_id, token| async move {
-                let auth = HelixAuth { client_id, token: &token };
+                let auth = HelixAuth { client_id: &client_id, token: &token };
                 channel_points::settle_redemption(
                     http,
                     &auth,

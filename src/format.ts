@@ -1,10 +1,9 @@
-import type { LogEntry } from './types'
+import type { LogEntry, QueueTier, RequestOrigin } from './types'
 
 export function cx(...values: Array<string | false | null | undefined>) {
   return values.filter(Boolean).join(' ')
 }
 
-// The first letters of up to two words, for artwork placeholders.
 export function initials(text: string) {
   const words = text
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
@@ -26,22 +25,55 @@ export function formatClock(ms: number | null | undefined) {
 export function sourceLabel(source: string) {
   switch (source) {
     case 'channel-points':
-      return 'points'
+      return 'Pontos do canal'
+    case 'pixgg':
+      return 'PixGG'
+    case 'bits':
+      return 'Bits'
     case 'twitch':
-      return 'chat'
+      return 'Chat'
     case 'dashboard':
-      return 'added here'
+      return 'Adicionado aqui'
     default:
       return source
   }
 }
 
+export function originLabel(origin: RequestOrigin | null | undefined) {
+  switch (origin) {
+    case 'channel-points':
+      return 'Pontos do canal'
+    case 'pix-gg':
+      return 'PixGG'
+    case 'bits':
+      return 'Bits'
+    default:
+      return 'Chat'
+  }
+}
+
+export function tierLabel(tier: QueueTier | undefined) {
+  switch (tier) {
+    case 'pix-gg':
+      return 'PixGG'
+    case 'bits':
+      return 'Bits'
+    case 'sub-vip':
+      return 'Sub/VIP'
+    default:
+      return ''
+  }
+}
+
+export function formatBrl(value: number | null | undefined) {
+  const num = Number(value ?? 0)
+  return `R$ ${num.toFixed(2).replace('.', ',')}`
+}
+
 export type ActivityMode = 'requests' | 'problems' | 'all'
 
-// How the backend's request-related log lines begin (see app/queue.rs,
-// app/channel_points.rs and the chat commands in twitch_service.rs).
 const REQUEST_EVENT =
-  /^(Queued|Twitch request from|Channel Points request from|Twitch !(remove|skip) from|Removed the latest request|No Apple Music song match|Now playing matched|Catching up on|Couldn't (complete|refund))/
+  /^(Queued|Adicionada na fila|Pedido|Novo pedido pago|PixGG|Twitch|Channel Points|Removido|Pulada|Nenhuma faixa|Now playing matched|Catching up|Música bloqueada|Artista bloqueado|Playlist Apple Music)/
 
 export function activityEntries(logs: LogEntry[], mode: ActivityMode) {
   switch (mode) {

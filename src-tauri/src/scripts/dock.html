@@ -1,0 +1,486 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Project Stage — Painel OBS Dock</title>
+<style>
+  @font-face {
+    font-family: 'Montserrat';
+    font-weight: 500;
+    src: url('/fonts/montserrat-500-latin.woff2') format('woff2');
+  }
+  @font-face {
+    font-family: 'Montserrat';
+    font-weight: 600;
+    src: url('/fonts/montserrat-600-latin.woff2') format('woff2');
+  }
+  @font-face {
+    font-family: 'Montserrat';
+    font-weight: 700;
+    src: url('/fonts/montserrat-700-latin.woff2') format('woff2');
+  }
+  @font-face {
+    font-family: 'Montserrat';
+    font-weight: 800;
+    src: url('/fonts/montserrat-800-latin.woff2') format('woff2');
+  }
+
+  :root {
+    --lavanda: #c9beff;
+    --aqua: #8ff0ff;
+    --peri: #8fa8ff;
+    --rosa: #ffc2ec;
+    --branco: #f7f6ff;
+    --suave: #c3c8f2;
+    --bg: linear-gradient(165deg, #121628 0%, #0b0f1d 100%);
+  }
+
+  * {
+    box-sizing: border-box;
+    font-family: 'Montserrat', system-ui, sans-serif;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    min-height: 100%;
+    background: var(--bg);
+    color: var(--branco);
+    font-size: 12px;
+  }
+
+  .wrap {
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .card {
+    position: relative;
+    border-radius: 14px;
+    padding: 10px 12px;
+    background:
+      radial-gradient(120% 140% at 100% 0%, rgba(143, 168, 255, 0.16), transparent 60%),
+      rgba(18, 22, 40, 0.85);
+    border: 1px solid rgba(201, 190, 255, 0.28);
+  }
+
+  .card.paid-box {
+    border-color: rgba(143, 240, 255, 0.55);
+    background:
+      radial-gradient(120% 140% at 100% 0%, rgba(255, 194, 236, 0.18), transparent 60%),
+      rgba(18, 22, 40, 0.92);
+  }
+
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+
+  .eyebrow {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--aqua);
+  }
+
+  .pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .pill {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(143, 168, 255, 0.16);
+    border: 1px solid rgba(201, 190, 255, 0.28);
+    color: var(--suave);
+  }
+
+  .pill.ok {
+    color: var(--aqua);
+    border-color: rgba(143, 240, 255, 0.5);
+  }
+
+  .pill.warn {
+    color: var(--rosa);
+    border-color: rgba(255, 194, 236, 0.5);
+  }
+
+  .now-title {
+    font-size: 14px;
+    font-weight: 800;
+    color: var(--branco);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .now-sub {
+    font-size: 11px;
+    color: var(--suave);
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .controls {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    margin-top: 8px;
+  }
+
+  button {
+    cursor: pointer;
+    border: 1px solid rgba(201, 190, 255, 0.35);
+    border-radius: 10px;
+    padding: 7px 8px;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--branco);
+    background: rgba(143, 168, 255, 0.16);
+    transition: background 140ms ease, border-color 140ms ease;
+  }
+
+  button:hover {
+    background: rgba(143, 240, 255, 0.22);
+    border-color: var(--aqua);
+  }
+
+  button.primary {
+    color: #0b0f1d;
+    background: linear-gradient(90deg, #8ff0ff, #c9beff);
+    border-color: transparent;
+  }
+
+  button.danger {
+    color: var(--rosa);
+    border-color: rgba(255, 194, 236, 0.45);
+    background: rgba(255, 194, 236, 0.1);
+  }
+
+  button.small {
+    padding: 4px 7px;
+    font-size: 10px;
+    border-radius: 7px;
+  }
+
+  .list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 10px;
+    background: rgba(11, 15, 29, 0.65);
+    border: 1px solid rgba(195, 200, 242, 0.14);
+  }
+
+  .row-info {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .row-title {
+    font-weight: 700;
+    color: var(--branco);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .row-meta {
+    font-size: 10.5px;
+    color: var(--suave);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .row-actions {
+    display: flex;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .empty {
+    color: var(--suave);
+    font-size: 11px;
+    opacity: 0.8;
+  }
+
+  .error-banner {
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: rgba(255, 194, 236, 0.14);
+    border: 1px solid rgba(255, 194, 236, 0.5);
+    color: var(--rosa);
+    font-size: 11px;
+    font-weight: 600;
+  }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div id="err" class="error-banner" style="display:none"></div>
+
+    <section class="card">
+      <div class="head">
+        <span class="eyebrow">Project Stage · Dock OBS</span>
+        <div class="pills">
+          <span id="pill-bot" class="pill">Twitch</span>
+          <span id="pill-player" class="pill">Player</span>
+          <span id="pill-pix" class="pill">PixGG</span>
+        </div>
+      </div>
+      <div id="now-title" class="now-title">Carregando...</div>
+      <div id="now-sub" class="now-sub"></div>
+      <div class="controls">
+        <button id="btn-pause" class="primary" type="button">Pausar / Play</button>
+        <button id="btn-skip" type="button">Pular</button>
+        <button id="btn-toggle-req" type="button">Pedidos</button>
+      </div>
+    </section>
+
+    <section id="paid-card" class="card paid-box" style="display:none">
+      <div class="head">
+        <span class="eyebrow">Pedidos pagos (aguardando aprovação)</span>
+        <span id="paid-count" class="pill ok">0</span>
+      </div>
+      <div id="paid-list" class="list"></div>
+    </section>
+
+    <section class="card">
+      <div class="head">
+        <span class="eyebrow">Fila ativa</span>
+        <span id="queue-count" class="pill">0</span>
+      </div>
+      <div id="queue-list" class="list">
+        <div class="empty">Nenhuma música na fila.</div>
+      </div>
+    </section>
+  </div>
+
+<script>
+(function () {
+  const params = new URLSearchParams(window.location.search)
+  const token = params.get('token') || ''
+  // Remove token from URL bar / history immediately after capture.
+  if (token && window.history && window.history.replaceState) {
+    window.history.replaceState(null, '', '/dock')
+  }
+
+  const errEl = document.getElementById('err')
+  const pillBot = document.getElementById('pill-bot')
+  const pillPlayer = document.getElementById('pill-player')
+  const pillPix = document.getElementById('pill-pix')
+  const nowTitle = document.getElementById('now-title')
+  const nowSub = document.getElementById('now-sub')
+  const btnPause = document.getElementById('btn-pause')
+  const btnSkip = document.getElementById('btn-skip')
+  const btnToggleReq = document.getElementById('btn-toggle-req')
+  const paidCard = document.getElementById('paid-card')
+  const paidCount = document.getElementById('paid-count')
+  const paidList = document.getElementById('paid-list')
+  const queueCount = document.getElementById('queue-count')
+  const queueList = document.getElementById('queue-list')
+
+  let requestsOpen = true
+
+  function setError(msg) {
+    if (!msg) {
+      errEl.style.display = 'none'
+      errEl.textContent = ''
+    } else {
+      errEl.style.display = 'block'
+      errEl.textContent = msg
+    }
+  }
+
+  async function sendAction(action, payload) {
+    try {
+      const res = await fetch('/api/dock/action', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Stage-Token': token,
+        },
+        body: JSON.stringify({ action, payload: payload || {} }),
+      })
+      if (!res.ok) {
+        setError('Ação recusada (HTTP ' + res.status + '). Verifique o token do Dock em Ajustes.')
+        return
+      }
+      setError('')
+      await refresh()
+    } catch (_) {
+      setError('Sem conexão com o Project Stage.')
+    }
+  }
+
+  btnPause.addEventListener('click', () => sendAction('togglePlayPause'))
+  btnSkip.addEventListener('click', () => sendAction('skip'))
+  btnToggleReq.addEventListener('click', () =>
+    sendAction(requestsOpen ? 'requestsClose' : 'requestsOpen'),
+  )
+
+  function clearEl(el) {
+    while (el.firstChild) el.removeChild(el.firstChild)
+  }
+
+  function render(data) {
+    requestsOpen = Boolean(data.requestsOpen)
+    btnToggleReq.textContent = requestsOpen ? 'Fechar pedidos' : 'Abrir pedidos'
+    btnToggleReq.className = requestsOpen ? '' : 'danger'
+
+    pillBot.textContent = data.botConnected ? 'Twitch OK' : 'Twitch off'
+    pillBot.className = data.botConnected ? 'pill ok' : 'pill'
+
+    pillPlayer.textContent = data.playerStatus === 'Playing' ? 'Tocando' : (data.playerStatus || 'Player')
+    pillPlayer.className = data.playerStatus === 'Playing' ? 'pill ok' : 'pill'
+
+    pillPix.textContent = data.pixggPhase === 'live' ? 'PixGG OK' : 'PixGG off'
+    pillPix.className = data.pixggPhase === 'live' ? 'pill ok' : 'pill'
+
+    if (data.nowTitle) {
+      nowTitle.textContent = data.nowTitle
+      nowSub.textContent =
+        (data.nowArtist || '') + (data.nowRequestedBy ? ' · @' + data.nowRequestedBy : '')
+    } else {
+      nowTitle.textContent = 'Nada tocando no momento'
+      nowSub.textContent = requestsOpen ? 'Pedidos abertos no chat' : 'Pedidos fechados'
+    }
+
+    // Paid requests waiting manual approval ("Pedidos pagos")
+    const paid = Array.isArray(data.paidRequests) ? data.paidRequests : []
+    paidCard.style.display = paid.length > 0 ? '' : 'none'
+    paidCount.textContent = String(paid.length)
+    clearEl(paidList)
+    paid.forEach((item) => {
+      const row = document.createElement('div')
+      row.className = 'row'
+
+      const info = document.createElement('div')
+      info.className = 'row-info'
+      const t = document.createElement('div')
+      t.className = 'row-title'
+      t.textContent = (item.track && item.track.title) || item.query || 'Pedido pago'
+      const m = document.createElement('div')
+      m.className = 'row-meta'
+      const amount = item.source === 'bits'
+        ? (item.bits || 0) + ' bits'
+        : 'Pix R$ ' + Number(item.amountBrl || 0).toFixed(2).replace('.', ',')
+      m.textContent = amount + ' · ' + item.donorName + (item.blockedReason ? ' · ⚠ ' + item.blockedReason : '')
+      info.appendChild(t)
+      info.appendChild(m)
+
+      const actions = document.createElement('div')
+      actions.className = 'row-actions'
+      const addBtn = document.createElement('button')
+      addBtn.className = 'primary small'
+      addBtn.textContent = 'Adicionar'
+      addBtn.addEventListener('click', () => sendAction('approvePaid', { id: item.id }))
+
+      const dropBtn = document.createElement('button')
+      dropBtn.className = 'danger small'
+      dropBtn.textContent = 'Dispensar'
+      dropBtn.addEventListener('click', () => sendAction('dismissPaid', { id: item.id }))
+
+      actions.appendChild(addBtn)
+      actions.appendChild(dropBtn)
+      row.appendChild(info)
+      row.appendChild(actions)
+      paidList.appendChild(row)
+    })
+
+    // Queue
+    const queue = Array.isArray(data.queue) ? data.queue : []
+    queueCount.textContent = String(queue.length)
+    clearEl(queueList)
+    if (queue.length === 0) {
+      const empty = document.createElement('div')
+      empty.className = 'empty'
+      empty.textContent = 'Nenhuma música na fila.'
+      queueList.appendChild(empty)
+    } else {
+      queue.forEach((item, idx) => {
+        const row = document.createElement('div')
+        row.className = 'row'
+
+        const info = document.createElement('div')
+        info.className = 'row-info'
+        const t = document.createElement('div')
+        t.className = 'row-title'
+        t.textContent = (idx + 1) + '. ' + ((item.track && item.track.title) || item.query)
+        const m = document.createElement('div')
+        m.className = 'row-meta'
+        const tierLabel = item.tier && item.tier !== 'normal' ? ' [' + item.tier.toUpperCase() + ']' : ''
+        const warnLabel = item.requiresManualReview ? ' · Precisa de atenção' : ''
+        m.textContent =
+          ((item.track && item.track.artistName) || '') +
+          ' · @' +
+          item.requestedBy +
+          tierLabel +
+          warnLabel
+        info.appendChild(t)
+        info.appendChild(m)
+
+        const actions = document.createElement('div')
+        actions.className = 'row-actions'
+        const rmBtn = document.createElement('button')
+        rmBtn.className = 'danger small'
+        rmBtn.textContent = 'Remover'
+        rmBtn.addEventListener('click', () => sendAction('removeQueue', { id: item.id }))
+        actions.appendChild(rmBtn)
+
+        row.appendChild(info)
+        row.appendChild(actions)
+        queueList.appendChild(row)
+      })
+    }
+  }
+
+  async function refresh() {
+    if (!token) {
+      setError('Token ausente na URL do Dock. Copie a URL completa na aba Overlay & Dock do app.')
+      return
+    }
+    try {
+      const res = await fetch('/api/dock/state', {
+        cache: 'no-store',
+        headers: { 'X-Stage-Token': token },
+      })
+      if (!res.ok) {
+        setError('Acesso negado (HTTP ' + res.status + '). Recopie a URL do Dock em Ajustes.')
+        return
+      }
+      setError('')
+      render(await res.json())
+    } catch (_) {
+      setError('Aguardando conexão com o Project Stage...')
+    }
+  }
+
+  refresh()
+  setInterval(refresh, 1500)
+})()
+</script>
+</body>
+</html>

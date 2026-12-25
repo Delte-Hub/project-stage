@@ -5,10 +5,14 @@ import type {
   AppState,
   AuthSlot,
   CommandResult,
+  HistoryEntry,
   LogEntry,
   ManualRequestPayload,
   OpenTrackPayload,
   ProbeResult,
+  RankingRow,
+  RequestOrigin,
+  RetrospectiveReport,
   SaveSettingsPayload,
   SearchResult,
 } from './types'
@@ -141,10 +145,60 @@ export async function installUpdate() {
   return invoke<CommandResult>('install_update')
 }
 
+export async function savePixggWidgetUrl(url: string) {
+  return invoke<AppState>('save_pixgg_widget_url', { url })
+}
+
+export async function approvePaidRequest(id: string) {
+  return invoke<AppState>('approve_paid_request', { id })
+}
+
+export async function dismissPaidRequest(id: string) {
+  return invoke<AppState>('dismiss_paid_request', { id })
+}
+
+export async function setRequestsOpen(open: boolean) {
+  return invoke<AppState>('set_requests_open', { open })
+}
+
+export async function blockTrack(id: string | null, title: string, artist: string) {
+  return invoke<AppState>('block_track', { id, title, artist })
+}
+
+export async function unblockTrack(index: number) {
+  return invoke<AppState>('unblock_track', { index })
+}
+
+export async function blockArtist(artist: string) {
+  return invoke<AppState>('block_artist', { artist })
+}
+
+export async function unblockArtist(artist: string) {
+  return invoke<AppState>('unblock_artist', { artist })
+}
+
+export async function getHistory(search?: string, origin?: RequestOrigin | null, limit = 150) {
+  return invoke<HistoryEntry[]>('get_history', { search: search || null, origin: origin || null, limit })
+}
+
+export async function getRanking(year?: number | null, month?: number | null, limit = 30) {
+  return invoke<RankingRow[]>('get_ranking', { year: year ?? null, month: month ?? null, limit })
+}
+
+export async function getRetrospective(kind: 'monthly' | 'annual', year: number, month?: number | null) {
+  return invoke<RetrospectiveReport>('get_retrospective', { kind, year, month: month ?? null })
+}
+
+export async function getControlToken() {
+  return invoke<string>('get_control_token')
+}
+
+export async function regenerateControlToken() {
+  return invoke<string>('regenerate_control_token')
+}
+
 export async function bindAppEvents(handlers: {
   onStateChanged: (payload: AppState) => void
-  // Log lines arrive on their own event so a new line doesn't require the
-  // backend to re-send (and the UI to re-render) the whole app state.
   onLogAppended: (entry: LogEntry) => void
 }) {
   const unlisteners = await Promise.all([

@@ -23,7 +23,10 @@ fn validate_external_target(target: &str) -> Result<()> {
         .to_ascii_lowercase();
 
     if parsed.scheme() != "https" || host != "music.apple.com" {
-        anyhow::bail!("Only https://music.apple.com links can be opened from AppleCrap.");
+        anyhow::bail!(
+            "Apenas links https://music.apple.com podem ser abertos pelo {}.",
+            crate::branding::APP_NAME
+        );
     }
 
     Ok(())

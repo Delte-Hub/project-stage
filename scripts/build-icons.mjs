@@ -7,8 +7,8 @@ const root = process.cwd()
 const iconSvg = path.join(root, 'img', 'icon.svg')
 const smallIconSvg = path.join(root, 'img', 'icon-small.svg')
 const iconDir = path.join(root, 'build', 'icons')
-const pngPath = path.join(iconDir, 'applecrap-icon.png')
-const icoPath = path.join(iconDir, 'applecrap-icon.ico')
+const pngPath = path.join(iconDir, 'stage-icon.png')
+const icoPath = path.join(iconDir, 'stage-icon.ico')
 
 const ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 const SMALL_UP_TO = 32
@@ -23,7 +23,11 @@ await fs.writeFile(pngPath, await render(iconSvg, 1024))
 const images = await Promise.all(
   ICO_SIZES.map((size) => render(size <= SMALL_UP_TO ? smallIconSvg : iconSvg, size)),
 )
-await fs.writeFile(icoPath, icoFromPngs(ICO_SIZES, images))
+const icoBuffer = icoFromPngs(ICO_SIZES, images)
+await fs.writeFile(icoPath, icoBuffer)
+await fs.writeFile(path.join(root, 'img', 'favicon.ico'), icoBuffer)
+await fs.copyFile(iconSvg, path.join(root, 'public', 'stage-icon.svg'))
+await fs.copyFile(smallIconSvg, path.join(root, 'public', 'favicon.svg'))
 
 console.log(`Built icon assets:\n- ${pngPath}\n- ${icoPath}`)
 

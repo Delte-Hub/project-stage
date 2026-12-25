@@ -1,18 +1,20 @@
 # Third-party notices
 
-AppleCrap is free software under the GNU General Public License v3.0 (see
-`LICENSE`). It includes the following third-party works under their own
-licenses.
+**Project Stage** (`https://github.com/Delte-Hub/project-stage`) is free software
+under the GNU General Public License v3.0 (see `LICENSE`), built as a fork of
+**AppleCrap** (`https://github.com/kerdylives-beep/applecrap`, GPL-3.0).
+
+It includes the following third-party works under their own licenses.
 
 ## Fonts
 
-Bundled into the app and its OBS overlay (via the `@fontsource` packages).
+Bundled into the app and its OBS overlay:
 
-- **IBM Plex Sans:** Copyright 2019 IBM Corp. All rights reserved.
-- **Saira Semi Condensed:** Copyright 2016 The Saira Project Authors
-  (omnibus.type@gmail.com), with reserved font name "Saira".
+- **Montserrat:** Copyright 2011 The Montserrat Project Authors
+  (`https://github.com/JulietaUla/Montserrat`), licensed under the SIL Open Font License, Version 1.1.
+- **IBM Plex Sans / Saira Semi Condensed** (upstream `@fontsource` references, SIL OFL 1.1).
 
-Both are licensed under the SIL Open Font License, Version 1.1:
+The bundled fonts are licensed under the SIL Open Font License, Version 1.1:
 
 ```
 -----------------------------------------------------------

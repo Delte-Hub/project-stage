@@ -59,7 +59,10 @@ impl AppContext {
             if let Ok(layout) = layout {
                 self.add_log(
                     LogLevel::Info,
-                    format!("The previous version is still holding the overlay's port {port}; restarting AppleCrap once to free it."),
+                    format!(
+                        "A versão anterior ainda está usando a porta {port} do overlay; reiniciando {} uma vez para liberá-la.",
+                        crate::branding::APP_NAME
+                    ),
                 )
                 .await;
                 let context = Arc::clone(self);
@@ -85,9 +88,10 @@ impl AppContext {
         self.raise_alert(crate::models::Alert {
             id: "overlay-port".into(),
             tone: crate::models::AlertTone::Warn,
-            title: "The OBS overlay couldn't start".into(),
+            title: "Não foi possível iniciar o servidor do overlay OBS".into(),
             detail: format!(
-                "Port {port} is in use. Close and reopen AppleCrap; if that doesn't fix it, pick another port on the Overlay page."
+                "A porta {port} está em uso. Feche e reabra {}; se continuar, escolha outra porta na aba Overlay & OBS.",
+                crate::branding::APP_NAME
             ),
             action: None,
         })
@@ -105,8 +109,11 @@ impl AppContext {
         match update_guard::spawn_clean(&exe, &[update_guard::RELAUNCH_FLAG, &port.to_string()]) {
             Ok(_) => self.handle.exit(0),
             Err(error) => {
-                self.add_log(LogLevel::Warn, format!("Couldn't restart AppleCrap: {error}"))
-                    .await;
+                self.add_log(
+                    LogLevel::Warn,
+                    format!("Não foi possível reiniciar {}: {error}", crate::branding::APP_NAME),
+                )
+                .await;
                 self.sync_overlay_server().await;
             }
         }
@@ -147,6 +154,8 @@ impl AppContext {
                     .map(|track| track.artist_name.clone())
                     .unwrap_or_default(),
                 requested_by: item.requested_by.clone(),
+                source: item.source.clone(),
+                tier: item.tier,
             })
             .collect();
 
@@ -167,6 +176,18 @@ impl AppContext {
             requested_with_points: request
                 .as_ref()
                 .is_some_and(|request| request.source == "channel-points"),
+            source: request
+                .as_ref()
+                .map(|r| r.source.clone())
+                .unwrap_or_default(),
+            tier: request
+                .as_ref()
+                .map(|r| r.tier)
+                .unwrap_or(crate::models::QueueTier::Normal),
+            paid_amount_label: request
+                .as_ref()
+                .and_then(|r| r.paid_amount_label.clone()),
+            requests_open: persisted.settings.request_limits.requests_open,
             requested_by: request.map(|request| request.requested_by),
             position_ms: current_position(probe, chrono::Utc::now()),
             duration_ms: probe.duration_ms,
@@ -176,6 +197,117 @@ impl AppContext {
             art_colors: settings.art_colors,
             show_while_paused: settings.show_while_paused,
             pop_up_seconds: settings.pop_up_seconds,
+        }
+    }
+
+    pub async fn verify_control_token(&self, provided: &str) -> bool {
+        let expected = self.persisted.read().await.secrets.control_token.clone();
+        overlay_server::constant_time_eq(provided.as_bytes(), expected.as_bytes())
+    }
+
+    pub async fn get_control_token(&self) -> String {
+        self.persisted.read().await.secrets.control_token.clone()
+    }
+
+    pub async fn regenerate_control_token(&self) -> Result<String> {
+        let next = crate::services::settings_store::generate_control_token();
+        {
+            let mut persisted = self.persisted.write().await;
+            persisted.secrets.control_token = next.clone();
+        }
+        self.save_persisted().await?;
+        self.add_log(
+            LogLevel::Info,
+            "Token local do Dock/Stream Deck regenerado. Atualize as URLs no OBS e Stream Deck.",
+        )
+        .await;
+        Ok(next)
+    }
+
+    pub async fn dock_state_json(&self) -> Result<String> {
+        let persisted = self.persisted.read().await;
+        let runtime = self.runtime.read().await;
+        let req = current_request(&runtime);
+        let payload = serde_json::json!({
+            "botConnected": runtime.bot_status.connected,
+            "playerStatus": runtime.probe.status,
+            "pixggPhase": runtime.pixgg.phase,
+            "requestsOpen": persisted.settings.request_limits.requests_open,
+            "nowTitle": runtime.probe.title,
+            "nowArtist": runtime.probe.artist,
+            "nowRequestedBy": req.as_ref().map(|r| &r.requested_by),
+            "paidRequests": persisted.paid_requests,
+            "queue": persisted.queue,
+        });
+        Ok(payload.to_string())
+    }
+
+    pub async fn handle_dock_action(
+        self: &Arc<Self>,
+        action: &str,
+        payload: &serde_json::Value,
+    ) -> CommandResult {
+        match action {
+            "play" | "pause" | "togglePlayPause" | "skip" | "previous" => {
+                self.player_control(action).await
+            }
+            "requestsOpen" => {
+                self.set_requests_open(true).await;
+                CommandResult::ok("Pedidos abertos.")
+            }
+            "requestsClose" => {
+                self.set_requests_open(false).await;
+                CommandResult::ok("Pedidos fechados.")
+            }
+            "approvePaid" => {
+                let id = payload["id"].as_str().unwrap_or("");
+                match self.approve_paid_request(id).await {
+                    Ok(_) => CommandResult::ok("Pedido pago adicionado furando a fila."),
+                    Err(e) => CommandResult::error(e.to_string()),
+                }
+            }
+            "dismissPaid" => {
+                let id = payload["id"].as_str().unwrap_or("");
+                self.dismiss_paid_request(id).await;
+                CommandResult::ok("Pedido pago dispensado.")
+            }
+            "removeQueue" => {
+                let id = payload["id"].as_str().unwrap_or("");
+                self.remove_request(id).await;
+                CommandResult::ok("Pedido removido da fila.")
+            }
+            _ => CommandResult::error("Ação desconhecida no Dock."),
+        }
+    }
+
+    pub async fn handle_stream_deck_command(self: &Arc<Self>, command: &str) -> CommandResult {
+        match command {
+            "skip" => self.player_control("skip").await,
+            "pause" => self.player_control("togglePlayPause").await,
+            "requests/open" => {
+                self.set_requests_open(true).await;
+                CommandResult::ok("Pedidos abertos.")
+            }
+            "requests/close" => {
+                self.set_requests_open(false).await;
+                CommandResult::ok("Pedidos fechados.")
+            }
+            "requests/toggle" => {
+                let open = self
+                    .persisted
+                    .read()
+                    .await
+                    .settings
+                    .request_limits
+                    .requests_open;
+                self.set_requests_open(!open).await;
+                CommandResult::ok(if !open {
+                    "Pedidos abertos."
+                } else {
+                    "Pedidos fechados."
+                })
+            }
+            _ => CommandResult::error("Comando Stream Deck desconhecido."),
         }
     }
 }
@@ -201,6 +333,8 @@ pub(super) fn current_request(runtime: &RuntimeState) -> Option<crate::models::N
         (matches_track && playing).then(|| crate::models::NowPlayingRequest {
             requested_by: item.requested_by.clone(),
             source: item.source.clone(),
+            tier: item.tier,
+            paid_amount_label: item.paid_amount_label.clone(),
         })
     })
 }
@@ -225,14 +359,14 @@ fn current_position(probe: &ProbeSnapshot, now: chrono::DateTime<chrono::Utc>) -
     })
 }
 
-/// How viewers can ask for a song, in one line.
+/// How viewers can ask for a song, in one line (pt-BR).
 fn request_hint(settings: &crate::models::AppSettings, points_live: bool) -> String {
     let command = settings.twitch.request_command.trim();
     let cost = settings.channel_points.cost;
     match (points_live, settings.channel_points.points_only) {
-        (true, true) => format!("Request: {cost} points"),
-        (true, false) => format!("Request: {command} + song or {cost} points"),
-        _ => format!("Request: {command} + song"),
+        (true, true) => format!("Pedir: {cost} pontos"),
+        (true, false) => format!("Pedir: {command} + música ou {cost} pontos"),
+        _ => format!("Pedir: {command} + música"),
     }
 }
 
@@ -267,11 +401,11 @@ mod tests {
         let mut settings = crate::models::AppSettings::default();
         settings.twitch.request_command = "!sr".into();
         settings.channel_points.cost = 500;
-        assert_eq!(request_hint(&settings, false), "Request: !sr + song");
-        assert_eq!(request_hint(&settings, true), "Request: !sr + song or 500 points");
+        assert_eq!(request_hint(&settings, false), "Pedir: !sr + música");
+        assert_eq!(request_hint(&settings, true), "Pedir: !sr + música ou 500 pontos");
         settings.channel_points.points_only = true;
-        assert_eq!(request_hint(&settings, true), "Request: 500 points");
+        assert_eq!(request_hint(&settings, true), "Pedir: 500 pontos");
         // Points-only only applies while the reward is actually live.
-        assert_eq!(request_hint(&settings, false), "Request: !sr + song");
+        assert_eq!(request_hint(&settings, false), "Pedir: !sr + música");
     }
 }

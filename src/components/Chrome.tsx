@@ -1,11 +1,12 @@
 import { invoke } from '@tauri-apps/api/core'
 import { useState, type MouseEvent } from 'react'
 import faviconUrl from '../../img/icon-small.svg'
-import type { AppStore } from '../useAppStore'
+import { APP_NAME } from '../branding'
+import { cx } from '../format'
 import type { AppState, ViewKey } from '../types'
 import s from '../ui.module.css'
+import type { AppStore } from '../useAppStore'
 import { playerConnectionState } from '../utils'
-import { cx } from '../format'
 import { CloseIcon } from './common'
 
 type Tone = 'good' | 'warn' | 'bad' | 'off'
@@ -13,7 +14,12 @@ type Tone = 'good' | 'warn' | 'bad' | 'off'
 function Dot({ label, tone, title }: { label: string; tone: Tone; title: string }) {
   return (
     <span
-      className={cx(s.dot, tone === 'good' && s.dotGood, tone === 'warn' && s.dotWarn, tone === 'bad' && s.dotBad)}
+      className={cx(
+        s.dot,
+        tone === 'good' && s.dotGood,
+        tone === 'warn' && s.dotWarn,
+        tone === 'bad' && s.dotBad,
+      )}
       title={title}
     >
       {label}
@@ -29,10 +35,10 @@ function statusDots(state: AppState) {
       tone: player === 'connected' ? 'good' : player === 'sign-in-required' ? 'warn' : 'off',
       title:
         player === 'connected'
-          ? 'Apple Music player is ready'
+          ? 'Player Apple Music conectado'
           : player === 'sign-in-required'
-            ? 'Sign in to Apple Music in the player'
-            : 'Apple Music player is starting',
+            ? 'Entre no Apple Music dentro da janela do Player'
+            : 'Iniciando player do Apple Music',
     },
     {
       label: 'Chat',
@@ -46,13 +52,34 @@ function statusDots(state: AppState) {
               : 'off',
       title: state.botStatus.detail || state.botStatus.status,
     },
+    {
+      label: state.settings.requestLimits.requestsOpen ? 'Aberto' : 'Fechado',
+      tone: state.settings.requestLimits.requestsOpen ? 'good' : 'bad',
+      title: state.settings.requestLimits.requestsOpen
+        ? 'Pedidos no chat abertos'
+        : 'Pedidos no chat fechados',
+    },
   ]
+  if (state.pixgg.configured) {
+    dots.push({
+      label: 'PixGG',
+      tone:
+        state.pixgg.phase === 'live'
+          ? 'good'
+          : state.pixgg.phase === 'connecting'
+            ? 'warn'
+            : state.pixgg.phase === 'error'
+              ? 'bad'
+              : 'off',
+      title: state.pixgg.detail || 'Alertas PixGG',
+    })
+  }
   if (state.settings.channelPoints.enabled) {
     const phase = state.channelPoints.phase
     dots.push({
-      label: 'Points',
+      label: 'Pontos',
       tone: phase === 'live' ? 'good' : phase === 'starting' ? 'warn' : phase === 'error' ? 'bad' : 'off',
-      title: state.channelPoints.detail || 'Channel Points requests',
+      title: state.channelPoints.detail || 'Pontos do Canal',
     })
   }
   return dots
@@ -86,10 +113,14 @@ export function TitleBar({ state, onSecret }: { state: AppState; onSecret: () =>
             }
           }}
         >
-          <img className={cx(s.brandIcon, wiggling && s.wiggle)} src={faviconUrl} alt="" onAnimationEnd={() => setWiggling(false)} />
+          <img
+            className={cx(s.brandIcon, wiggling && s.wiggle)}
+            src={faviconUrl}
+            alt=""
+            onAnimationEnd={() => setWiggling(false)}
+          />
         </button>
-        <span className={s.brandName}>AppleCrap</span>
-        <span className={s.brandTag}>Beta</span>
+        <span className={s.brandName}>{APP_NAME}</span>
       </div>
       <div className={s.statusDots}>
         {statusDots(state).map((dot) => (
@@ -97,13 +128,28 @@ export function TitleBar({ state, onSecret }: { state: AppState; onSecret: () =>
         ))}
       </div>
       <div className={s.windowControls}>
-        <button type="button" className={s.windowControl} aria-label="Minimize" onClick={() => void invoke('window_minimize')}>
+        <button
+          type="button"
+          className={s.windowControl}
+          aria-label="Minimizar"
+          onClick={() => void invoke('window_minimize')}
+        >
           &#8211;
         </button>
-        <button type="button" className={s.windowControl} aria-label="Maximize" onClick={() => void invoke('window_toggle_maximize')}>
+        <button
+          type="button"
+          className={s.windowControl}
+          aria-label="Maximizar"
+          onClick={() => void invoke('window_toggle_maximize')}
+        >
           &#9633;
         </button>
-        <button type="button" className={cx(s.windowControl, s.windowClose)} aria-label="Close" onClick={() => void invoke('window_close')}>
+        <button
+          type="button"
+          className={cx(s.windowControl, s.windowClose)}
+          aria-label="Fechar"
+          onClick={() => void invoke('window_close')}
+        >
           &#215;
         </button>
       </div>
@@ -112,11 +158,12 @@ export function TitleBar({ state, onSecret }: { state: AppState; onSecret: () =>
 }
 
 const VIEWS: Array<{ key: ViewKey; label: string }> = [
-  { key: 'desk', label: 'Desk' },
-  { key: 'setup', label: 'Setup' },
-  { key: 'overlay', label: 'Overlay' },
-  { key: 'activity', label: 'Activity' },
-  { key: 'help', label: 'Help' },
+  { key: 'desk', label: 'Mesa' },
+  { key: 'setup', label: 'Ajustes' },
+  { key: 'overlay', label: 'Overlay & Dock' },
+  { key: 'history', label: 'Histórico' },
+  { key: 'activity', label: 'Atividade' },
+  { key: 'help', label: 'Ajuda' },
 ]
 
 export function Nav({
@@ -124,15 +171,19 @@ export function Nav({
   onView,
   onShowPlayer,
   showListen,
+  paidCount,
 }: {
   view: ViewKey
   onView: (view: ViewKey) => void
   onShowPlayer: () => void
   showListen: boolean
+  paidCount: number
 }) {
-  const views = showListen ? [...VIEWS.slice(0, 1), { key: 'listen' as const, label: 'Listen' }, ...VIEWS.slice(1)] : VIEWS
+  const views = showListen
+    ? [...VIEWS.slice(0, 1), { key: 'listen' as const, label: 'Ouvir Juntos' }, ...VIEWS.slice(1)]
+    : VIEWS
   return (
-    <nav className={s.nav} aria-label="Sections">
+    <nav className={s.nav} aria-label="Seções">
       {views.map((item) => (
         <button
           key={item.key}
@@ -142,6 +193,9 @@ export function Nav({
           onClick={() => onView(item.key)}
         >
           {item.label}
+          {item.key === 'desk' && paidCount > 0 ? (
+            <span className={s.navBadge}>{paidCount}</span>
+          ) : null}
         </button>
       ))}
       <span className={s.navSpacer} />
@@ -161,34 +215,16 @@ type Banner = {
   dismiss?: () => void
 }
 
-// Everything the user should know about right now, in one place.
 export function AlertStack({ store, state }: { store: AppStore; state: AppState }) {
   const banners: Banner[] = []
 
   if (state.update) {
-    banners.push(
-      state.update.rolledBack
-        ? {
-            id: 'update',
-            tone: 'info',
-            title: `Version ${state.update.version} is out`,
-            detail: "It didn't start on this PC last time, so it won't install automatically. The next version will.",
-          }
-        : {
-            id: 'update',
-            tone: 'info',
-            title: `Version ${state.update.version} is ready to install`,
-            detail: 'Your settings and queue are kept.',
-            actions: [
-              {
-                label: store.busyAction === 'install-update' ? 'Installing…' : 'Install and restart',
-                primary: true,
-                busy: store.busyAction === 'install-update',
-                run: () => void store.installUpdate(),
-              },
-            ],
-          },
-    )
+    banners.push({
+      id: 'update',
+      tone: 'info',
+      title: `Nova versão ${state.update.version} disponível`,
+      detail: 'Baixe a nova versão portátil na página de releases do fork.',
+    })
   }
 
   for (const alert of state.alerts) {
@@ -199,7 +235,7 @@ export function AlertStack({ store, state }: { store: AppStore; state: AppState 
       detail: alert.detail,
       actions:
         alert.action?.kind === 'reportProblem'
-          ? [{ label: 'Report a problem', run: () => void store.reportProblem(alert.id) }]
+          ? [{ label: 'Gerar relatório', run: () => void store.reportProblem(alert.id) }]
           : undefined,
       dismiss: () => void store.dismissAlert(alert.id),
     })
@@ -212,22 +248,13 @@ export function AlertStack({ store, state }: { store: AppStore; state: AppState 
     banners.push({
       id: 'chat',
       tone: 'error',
-      title: 'Chat is offline',
+      title: 'Chat desconectado',
       detail: state.botStatus.detail,
-      actions: [{ label: 'Open setup', run: () => store.setView('setup') }],
+      actions: [{ label: 'Abrir ajustes', run: () => store.setView('setup') }],
     })
   }
   if (state.probe.lastError) {
     banners.push({ id: 'probe', tone: 'warn', title: state.probe.lastError })
-  }
-  if (state.legacyImport.available) {
-    banners.push({
-      id: 'legacy',
-      tone: 'info',
-      title: 'Settings from the old AppleCrap were found',
-      detail: 'Import them once to bring over your settings, queue and logs.',
-      actions: [{ label: 'Import', run: () => void store.importLegacy() }],
-    })
   }
 
   if (!banners.length) {
@@ -239,7 +266,11 @@ export function AlertStack({ store, state }: { store: AppStore; state: AppState 
       {banners.map((banner) => (
         <div
           key={banner.id}
-          className={cx(s.alert, banner.tone === 'warn' && s.alertWarn, banner.tone === 'error' && s.alertError)}
+          className={cx(
+            s.alert,
+            banner.tone === 'warn' && s.alertWarn,
+            banner.tone === 'error' && s.alertError,
+          )}
         >
           <div className={s.alertText}>
             <span className={s.alertTitle}>{banner.title}</span>
@@ -258,7 +289,12 @@ export function AlertStack({ store, state }: { store: AppStore; state: AppState 
               </button>
             ))}
             {banner.dismiss ? (
-              <button type="button" className={s.removeBtn} aria-label="Dismiss" onClick={banner.dismiss}>
+              <button
+                type="button"
+                className={s.removeBtn}
+                aria-label="Dispensar"
+                onClick={banner.dismiss}
+              >
                 <CloseIcon />
               </button>
             ) : null}

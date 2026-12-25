@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-block-artist"
+description = "Enables the block_artist command without any pre-configured scope."
+commands.allow = ["block_artist"]
+
+[[permission]]
+identifier = "deny-block-artist"
+description = "Denies the block_artist command without any pre-configured scope."
+commands.deny = ["block_artist"]

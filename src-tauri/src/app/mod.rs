@@ -43,6 +43,7 @@ mod health;
 mod listen;
 mod maintenance;
 mod overlay;
+mod pixgg;
 mod playback;
 mod queue;
 mod twitch;
@@ -53,37 +54,24 @@ pub struct AppContext {
     pub handle: AppHandle,
     pub storage: SettingsStore,
     pub player_bridge: PlayerBridge,
-    /// One shared HTTP client for every outbound call. It carries the
-    /// connect and request timeouts; reqwest's default has none, so a single
-    /// stuck request could hang whatever was waiting on it indefinitely.
     pub http: reqwest::Client,
-    /// Set when persisted state has unwritten changes awaiting the debounced
-    /// flush (see `mark_persist_dirty`).
     pending_persist: AtomicBool,
-    /// Serializes state saves (see `save_persisted`).
     save_lock: Mutex<()>,
     apple_catalog: AppleCatalog,
     persisted: RwLock<PersistedState>,
     runtime: RwLock<RuntimeState>,
+    history: Mutex<crate::services::history_store::HistoryStore>,
     twitch_connection: Mutex<Option<TwitchConnection>>,
-    /// Running overlay server, with the port it was bound to so a settings
-    /// change can tell whether it needs restarting.
     overlay_task: Mutex<Option<(u16, JoinHandle<()>)>>,
-    /// Serializes Twitch token refreshes (refresh tokens are one-time use).
+    pixgg_task: Mutex<Option<JoinHandle<()>>>,
     auth_refresh_lock: Mutex<()>,
-    /// The background poll for an in-progress device-code sign-in.
     sign_in_task: Mutex<Option<JoinHandle<()>>>,
-    /// Serializes Channel Points reward setup.
     channel_points_sync: Mutex<()>,
-    /// The redemption listener, with the reward id it listens to.
     channel_points_listener: Mutex<Option<(String, JoinHandle<()>)>>,
-    /// A pending retry of Channel Points setup after a network failure.
     channel_points_retry: Mutex<Option<JoinHandle<()>>>,
-    /// Listen together: the follower reading another channel's chat.
     listen_task: Mutex<Option<JoinHandle<()>>>,
-    /// Recently handled redemption ids (see `first_sighting`).
     seen_redemptions: std::sync::Mutex<std::collections::VecDeque<String>>,
-    /// Wakes the Apple Music search health check early.
+    seen_paid_events: std::sync::Mutex<std::collections::VecDeque<String>>,
     apple_health_nudge: tokio::sync::Notify,
 }
 
@@ -105,24 +93,16 @@ struct RuntimeState {
     auto_handoff_in_flight: bool,
     update: Option<crate::models::UpdateInfo>,
     media_keys_claimed: bool,
-    /// The request whose track is currently playing. Kept because confirming
-    /// playback removes the item from the queue, and the overlay still wants
-    /// to credit whoever asked for it.
     now_playing_request: Option<QueueItem>,
-    /// The song last announced in chat (catalog id, or title and artist), so
-    /// each song is announced once.
     last_announced: Option<String>,
     pending_sign_in: Option<crate::models::PendingSignIn>,
     auth_error: Option<String>,
     channel_points_status: crate::models::ChannelPointsStatus,
+    pixgg: crate::models::PixggStatus,
     alerts: Vec<crate::models::Alert>,
     player_loading_since: Option<std::time::Instant>,
     listen: crate::models::ListenStatus,
-    /// The song being followed and when its post arrived, so a delay change
-    /// can re-seek it.
     listen_song: Option<(String, std::time::SystemTime)>,
-    /// Bumped for every followed post; a play still waiting out the delay
-    /// gives up if a newer one arrived.
     listen_generation: u64,
 }
 
@@ -132,29 +112,35 @@ impl AppContext {
         crate::services::crash_report::install(&storage.data_dir, env!("CARGO_PKG_VERSION"));
         let previous_session = crate::services::crash_report::begin_session(&storage.data_dir);
         let _ = storage.append_runtime_log(&format!(
-            "[INFO] {} AppleCrap {} starting. data_dir={}",
+            "[INFO] {} {} {} starting. data_dir={}",
             crate::models::now_iso(),
+            crate::branding::APP_NAME,
             env!("CARGO_PKG_VERSION"),
             storage.data_dir.display()
         ));
         let mut alerts = Vec::new();
         if previous_session.unclean {
             let _ = storage.append_runtime_log(&format!(
-                "[WARN] {} The last session didn't close normally.",
+                "[WARN] {} A sessão anterior não foi encerrada normalmente.",
                 crate::models::now_iso()
             ));
             if let Some(crash) = previous_session.crash {
                 alerts.push(crash_alert(
                     "last-crash",
-                    "AppleCrap crashed last time",
+                    &format!("{} fechou inesperadamente na última vez", crate::branding::APP_NAME),
                     &crash.message,
                 ));
             }
         }
         let persisted = storage.load_persisted_state();
         let _ = storage.save_persisted_state(&persisted);
-        // Only offer the legacy Electron import while the app is unconfigured;
-        // once a bot is set up the old data is noise.
+        let history = crate::services::history_store::HistoryStore::load(&storage.data_dir);
+        let initial_pixgg = crate::models::PixggStatus {
+            configured: !persisted.secrets.pixgg_widget_url.trim().is_empty(),
+            masked_url: crate::services::pixgg::mask_widget_url(&persisted.secrets.pixgg_widget_url),
+            phase: "off".to_string(),
+            detail: String::new(),
+        };
         let legacy_import = if persisted.settings.twitch.oauth_token.trim().is_empty()
             && persisted.settings.twitch.channel.trim().is_empty()
         {
@@ -166,7 +152,7 @@ impl AppContext {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(20))
-            .user_agent(concat!("AppleCrap/", env!("CARGO_PKG_VERSION")))
+            .user_agent(crate::branding::USER_AGENT)
             .build()?;
 
         Ok(Self {
@@ -178,11 +164,12 @@ impl AppContext {
             http,
             storage,
             persisted: RwLock::new(persisted),
+            history: Mutex::new(history),
             runtime: RwLock::new(RuntimeState {
                 bot_status: BotStatus::default(),
                 probe: ProbeSnapshot::default(),
                 diagnostics: DiagnosticsSnapshot {
-                    last_summary: "Diagnostics ready.".to_string(),
+                    last_summary: "Diagnóstico pronto.".to_string(),
                     ..Default::default()
                 },
                 legacy_import,
@@ -198,6 +185,7 @@ impl AppContext {
                 pending_sign_in: None,
                 auth_error: None,
                 channel_points_status: Default::default(),
+                pixgg: initial_pixgg,
                 alerts,
                 player_loading_since: None,
                 listen: crate::models::ListenStatus {
@@ -210,6 +198,7 @@ impl AppContext {
             }),
             twitch_connection: Mutex::new(None),
             overlay_task: Mutex::new(None),
+            pixgg_task: Mutex::new(None),
             auth_refresh_lock: Mutex::new(()),
             sign_in_task: Mutex::new(None),
             channel_points_sync: Mutex::new(()),
@@ -217,6 +206,7 @@ impl AppContext {
             channel_points_retry: Mutex::new(None),
             listen_task: Mutex::new(None),
             seen_redemptions: std::sync::Mutex::new(Default::default()),
+            seen_paid_events: std::sync::Mutex::new(Default::default()),
             apple_health_nudge: tokio::sync::Notify::new(),
         })
     }
@@ -259,7 +249,7 @@ impl AppContext {
                     panic_context
                         .raise_alert(crash_alert(
                             "runtime-panic",
-                            "Part of AppleCrap stopped working",
+                            &format!("Uma parte do {} parou de responder", crate::branding::APP_NAME),
                             &crash.message,
                         ))
                         .await;
@@ -283,6 +273,11 @@ impl AppContext {
         let channel_points_context = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
             channel_points_context.sync_channel_points().await;
+        });
+
+        let pixgg_context = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            pixgg_context.sync_pixgg_listener().await;
         });
 
         // Twitch requires validating signed-in tokens at startup and hourly.
@@ -319,6 +314,7 @@ impl AppContext {
     pub async fn snapshot(&self) -> AppState {
         let persisted = self.persisted.read().await;
         let runtime = self.runtime.read().await;
+        let history_count = self.history.lock().await.len();
         let matched_requests = persisted
             .queue
             .iter()
@@ -340,6 +336,7 @@ impl AppContext {
         AppState {
             settings: persisted.settings.clone(),
             queue: persisted.queue.clone(),
+            paid_requests: persisted.paid_requests.clone(),
             ready_request,
             logs: persisted.logs.iter().take(80).cloned().collect(),
             bot_status: runtime.bot_status.clone(),
@@ -350,9 +347,11 @@ impl AppContext {
             update: runtime.update.clone(),
             auth: self.auth_summary(&persisted, &runtime),
             channel_points: runtime.channel_points_status.clone(),
+            pixgg: runtime.pixgg.clone(),
             alerts: runtime.alerts.clone(),
             now_playing_request: overlay::current_request(&runtime),
             listen: runtime.listen.clone(),
+            history_count,
             stats: AppStats {
                 total_requests: persisted.queue.len(),
                 unresolved_requests: persisted
@@ -393,41 +392,24 @@ impl AppContext {
         }
 
         let _ = self.storage.append_runtime_log(&runtime_line);
-        // Log lines are already durable in runtime.log; the copy inside
-        // state.json can ride the debounced flush instead of forcing a full
-        // serialize + file write per line.
         self.mark_persist_dirty();
-        // Only the new line goes out; the UI appends it. Re-sending the whole
-        // app state here meant every log line (several per chat request)
-        // serialized everything, crossed IPC and re-rendered the dashboard.
         let _ = self.handle.emit("logAppended", entry);
     }
 
     pub async fn save_persisted(&self) -> Result<()> {
-        // One save at a time, so a slower write of an older snapshot can never
-        // land after a newer one.
         let _write_turn = self.save_lock.lock().await;
-        // Clear the flag before taking the snapshot: a change that races in
-        // afterwards re-marks it and is picked up by the next flush, instead
-        // of being cleared without ever being written.
         self.pending_persist.store(false, Ordering::Relaxed);
         let state = self.persisted.read().await.clone();
         let target = self.storage.state_target();
-        // File I/O off the async runtime; saves include an fsync.
         tokio::task::spawn_blocking(move || target.save(&state))
             .await
             .map_err(|error| anyhow!("save task failed: {error}"))?
     }
 
-    /// Queue a state write for the background flusher. Used for low-stakes,
-    /// high-frequency changes (log lines); queue and settings mutations still
-    /// persist immediately via `save_persisted`.
     fn mark_persist_dirty(&self) {
         self.pending_persist.store(true, Ordering::Relaxed);
     }
 
-    /// Write out any debounced changes. Called on shutdown so a queued log
-    /// flush is never lost when the app closes.
     pub async fn flush_pending_state(&self) {
         if self.pending_persist.load(Ordering::Relaxed) {
             let _ = self.save_persisted().await;
@@ -439,28 +421,31 @@ impl AppContext {
     }
 
     pub async fn save_settings(self: &Arc<Self>, payload: SaveSettingsPayload) -> Result<AppState> {
-        let channel_points_changed = {
-            // Merge under the write lock. Reading, merging, then writing in a
-            // separate step let two quick changes (say, two toggles flipped in
-            // a row) both start from the same copy, and one of them was lost.
+        let (channel_points_changed, pixgg_toggled) = {
             let mut persisted = self.persisted.write().await;
-            let before = (
+            let before_cp = (
                 persisted.settings.channel_points.clone(),
                 persisted.settings.request_limits.allow_links,
             );
+            let before_pix = persisted.settings.paid.pixgg_enabled;
             persisted.settings.merge_patch(payload);
-            before
-                != (
-                    persisted.settings.channel_points.clone(),
-                    persisted.settings.request_limits.allow_links,
-                )
+            (
+                before_cp
+                    != (
+                        persisted.settings.channel_points.clone(),
+                        persisted.settings.request_limits.allow_links,
+                    ),
+                before_pix != persisted.settings.paid.pixgg_enabled,
+            )
         };
 
         self.save_persisted().await?;
         self.emit_state().await;
         self.sync_overlay_server().await;
+        if pixgg_toggled {
+            self.sync_pixgg_listener().await;
+        }
         if channel_points_changed {
-            // Talks to Twitch, so don't hold up the save on it.
             let context = Arc::clone(self);
             tauri::async_runtime::spawn(async move {
                 context.sync_channel_points().await;

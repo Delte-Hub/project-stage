@@ -567,14 +567,13 @@ mod probe_matching_tests {
                 duration_ms: Some(240000),
                 url: "https://example.com".to_string(),
                 artwork_url: None,
+                ..Default::default()
             }),
             handoff_state: QueueHandoffState::SentToPlayer,
             resolved_track_url: Some("https://example.com".to_string()),
             match_confidence: Some(0.98),
             requires_manual_review: false,
-            handoff_note: None,
-            handoff_updated_at: None,
-            dispatched_at: None,
+            ..Default::default()
         };
 
         let (matched, confidence, _) = match_queue_item(&session, &queue_item);
@@ -607,14 +606,13 @@ mod probe_matching_tests {
                 duration_ms: Some(280000),
                 url: "https://example.com".to_string(),
                 artwork_url: None,
+                ..Default::default()
             }),
             handoff_state: QueueHandoffState::SentToPlayer,
             resolved_track_url: Some("https://example.com".to_string()),
             match_confidence: Some(0.81),
             requires_manual_review: false,
-            handoff_note: None,
-            handoff_updated_at: None,
-            dispatched_at: None,
+            ..Default::default()
         };
 
         let (matched, _, _) = match_queue_item(&session, &queue_item);

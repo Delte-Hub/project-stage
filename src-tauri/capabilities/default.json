@@ -39,6 +39,19 @@
     "allow-player-control",
     "allow-listen-start",
     "allow-listen-stop",
-    "allow-listen-set-offset"
+    "allow-listen-set-offset",
+    "allow-save-pixgg-widget-url",
+    "allow-approve-paid-request",
+    "allow-dismiss-paid-request",
+    "allow-set-requests-open",
+    "allow-block-track",
+    "allow-unblock-track",
+    "allow-block-artist",
+    "allow-unblock-artist",
+    "allow-get-history",
+    "allow-get-ranking",
+    "allow-get-retrospective",
+    "allow-get-control-token",
+    "allow-regenerate-control-token"
   ]
 }

@@ -74,8 +74,29 @@ impl Default for QueueHandoffState {
     }
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum QueueTier {
+    #[default]
+    Normal = 0,
+    SubVip = 1,
+    Bits = 2,
+    PixGg = 3,
+}
+
+impl QueueTier {
+    pub fn label_pt(self) -> &'static str {
+        match self {
+            QueueTier::Normal => "Normal",
+            QueueTier::SubVip => "Sub/VIP",
+            QueueTier::Bits => "Bits",
+            QueueTier::PixGg => "PixGG",
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct TrackMatch {
     pub id: String,
     pub title: String,
@@ -84,6 +105,8 @@ pub struct TrackMatch {
     pub duration_ms: Option<i64>,
     pub url: String,
     pub artwork_url: Option<String>,
+    pub explicit: bool,
+    pub is_cleaned: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
@@ -94,6 +117,9 @@ pub struct QueueItem {
     pub query: String,
     pub submitted_at: String,
     pub source: String,
+    pub tier: QueueTier,
+    pub paid_amount_label: Option<String>,
+    pub explicit_restricted: bool,
     pub resolution: ResolutionStatus,
     pub track: Option<TrackMatch>,
     pub handoff_state: QueueHandoffState,
@@ -106,30 +132,31 @@ pub struct QueueItem {
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct TwitchSettings {
     pub channel: String,
     pub bot_username: String,
     pub oauth_token: String,
     pub request_command: String,
+    /// Optional custom Twitch Client ID; when empty, the embedded public Client ID is used.
+    pub client_id_override: String,
     pub auto_connect: bool,
-    /// Post "Now playing: …" in chat when a song starts. Listen together
+    /// Post "Tocando agora: …" in chat when a song starts. Listen together
     /// reads these posts to follow the stream's music.
-    #[serde(default)]
     pub announce_songs: bool,
     /// Post them in the bot account's own channel instead, so they don't
     /// crowd the streamer's chat. Listeners follow that channel.
-    #[serde(default)]
     pub announce_in_bot_channel: bool,
 }
 
 impl Default for TwitchSettings {
     fn default() -> Self {
         Self {
-            channel: String::new(),
+            channel: crate::branding::DEFAULT_CHANNEL.to_string(),
             bot_username: String::new(),
             oauth_token: String::new(),
-            request_command: "!request".to_string(),
+            request_command: crate::branding::DEFAULT_REQUEST_COMMAND.to_string(),
+            client_id_override: String::new(),
             auto_connect: false,
             announce_songs: false,
             announce_in_bot_channel: false,
@@ -137,11 +164,37 @@ impl Default for TwitchSettings {
     }
 }
 
+fn default_sub_vip_limit() -> u32 {
+    6
+}
+
+fn default_paid_extra_slots() -> u32 {
+    1
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_playlist_name() -> String {
+    crate::branding::DEFAULT_PLAYLIST_NAME.to_string()
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct RequestLimits {
     pub max_queue_size: u32,
+    /// Simultaneous pending requests allowed for regular viewers (default: 3).
     pub max_per_user: u32,
+    /// Simultaneous pending requests allowed for Subs & VIPs (default: 6).
+    #[serde(default = "default_sub_vip_limit")]
+    pub max_per_user_sub_vip: u32,
+    /// Extra slots granted on top of normal limits for paid requests (default: +1).
+    #[serde(default = "default_paid_extra_slots")]
+    pub paid_extra_slots: u32,
+    /// Whether chat requests are currently open (toggleable from app, Dock, Stream Deck).
+    #[serde(default = "default_true")]
+    pub requests_open: bool,
     pub allow_duplicates: bool,
     pub allow_links: bool,
     pub max_track_minutes: u32,
@@ -151,7 +204,10 @@ impl Default for RequestLimits {
     fn default() -> Self {
         Self {
             max_queue_size: 25,
-            max_per_user: 2,
+            max_per_user: 3,
+            max_per_user_sub_vip: 6,
+            paid_extra_slots: 1,
+            requests_open: true,
             allow_duplicates: false,
             allow_links: true,
             max_track_minutes: 10,
@@ -160,15 +216,68 @@ impl Default for RequestLimits {
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct AppleMusicSettings {
     pub storefront: String,
+    #[serde(default = "default_true")]
+    pub save_to_playlist: bool,
+    #[serde(default = "default_playlist_name")]
+    pub playlist_name: String,
 }
 
 impl Default for AppleMusicSettings {
     fn default() -> Self {
         Self {
-            storefront: "us".to_string(),
+            storefront: crate::branding::DEFAULT_STOREFRONT.to_string(),
+            save_to_playlist: true,
+            playlist_name: crate::branding::DEFAULT_PLAYLIST_NAME.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BlockedTrack {
+    pub id: Option<String>,
+    pub title: String,
+    pub artist: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ModerationSettings {
+    /// OFF by default: explicit versions play and are preferred over clean versions.
+    pub block_explicit: bool,
+    pub blocked_artists: Vec<String>,
+    pub blocked_tracks: Vec<BlockedTrack>,
+}
+
+impl Default for ModerationSettings {
+    fn default() -> Self {
+        Self {
+            block_explicit: false,
+            blocked_artists: Vec::new(),
+            blocked_tracks: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PaidRequestsSettings {
+    pub pixgg_enabled: bool,
+    pub min_pix_brl: f64,
+    pub bits_enabled: bool,
+    pub min_bits: u32,
+}
+
+impl Default for PaidRequestsSettings {
+    fn default() -> Self {
+        Self {
+            pixgg_enabled: true,
+            min_pix_brl: 5.0,
+            bits_enabled: true,
+            min_bits: 100,
         }
     }
 }
@@ -205,17 +314,17 @@ pub struct AudioOutputDevice {
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
     pub twitch: TwitchSettings,
     pub request_limits: RequestLimits,
     pub apple_music: AppleMusicSettings,
     #[serde(alias = "automation")]
     pub player: PlayerSettings,
-    #[serde(default)]
     pub overlay: OverlaySettings,
-    #[serde(default)]
     pub channel_points: ChannelPointsSettings,
+    pub moderation: ModerationSettings,
+    pub paid: PaidRequestsSettings,
 }
 
 /// Song requests redeemed with Channel Points. The app creates and owns the
@@ -303,14 +412,17 @@ pub struct OverlayState {
     pub requested_by: Option<String>,
     /// The request was a Channel Points redemption.
     pub requested_with_points: bool,
+    pub source: String,
+    pub tier: QueueTier,
+    pub paid_amount_label: Option<String>,
+    pub requests_open: bool,
     /// Where the track is right now (advanced from the last player report)
     /// and how long it is, when known.
     pub position_ms: Option<i64>,
     pub duration_ms: Option<i64>,
     pub show_queue: bool,
     pub queue: Vec<OverlayQueueItem>,
-    /// "Request: !sr + song or 500 points", when turned on. Shown beside
-    /// "Now playing" (left out of the Compact style).
+    /// "Pedir: !sr + música ou 500 pontos", when turned on.
     pub hint: Option<String>,
     pub art_colors: bool,
     pub show_while_paused: bool,
@@ -323,6 +435,8 @@ pub struct OverlayQueueItem {
     pub title: String,
     pub artist: String,
     pub requested_by: String,
+    pub source: String,
+    pub tier: QueueTier,
 }
 
 /// The browser-source overlay served on localhost for OBS.
@@ -529,18 +643,138 @@ pub struct AppStats {
     pub connected_since: Option<String>,
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum PaidRequestSource {
+    PixGg,
+    Bits,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PaidRequest {
+    pub id: String,
+    pub source: Option<PaidRequestSource>,
+    pub donor_name: String,
+    pub amount_brl: Option<f64>,
+    pub bits: Option<u32>,
+    pub raw_message: String,
+    pub query: String,
+    pub track: Option<TrackMatch>,
+    pub blocked_reason: Option<String>,
+    pub created_at: String,
+}
+
+/// Secrets encrypted with DPAPI at rest and never exposed in AppState snapshots.
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SecretVault {
+    pub pixgg_widget_url: String,
+    pub control_token: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PixggStatus {
+    pub configured: bool,
+    pub masked_url: String,
+    /// "off", "connecting", "live", "error"
+    pub phase: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RequestOrigin {
+    Chat,
+    ChannelPoints,
+    PixGg,
+    Bits,
+}
+
+impl RequestOrigin {
+    pub fn from_source(source: &str) -> Self {
+        match source {
+            "channel-points" => Self::ChannelPoints,
+            "pixgg" => Self::PixGg,
+            "bits" => Self::Bits,
+            _ => Self::Chat,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HistoryEntry {
+    pub id: String,
+    pub timestamp: String,
+    pub requested_by: String,
+    pub track_id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub artwork_url: Option<String>,
+    pub origin: Option<RequestOrigin>,
+    pub paid_amount_label: Option<String>,
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct RankingRow {
+    pub requester: String,
+    pub count: usize,
+    pub last_requested_at: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RetrospectiveItem {
+    pub label: String,
+    pub secondary: String,
+    pub count: usize,
+    pub artwork_url: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OriginBreakdown {
+    pub chat: usize,
+    pub channel_points: usize,
+    pub pixgg: usize,
+    pub bits: usize,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RetrospectiveReport {
+    pub kind: String,
+    pub year: i32,
+    pub month: Option<u32>,
+    pub period_label: String,
+    pub total_requests: usize,
+    pub unique_requesters: usize,
+    pub unique_tracks: usize,
+    pub origins: OriginBreakdown,
+    pub top_tracks: Vec<RetrospectiveItem>,
+    pub top_artists: Vec<RetrospectiveItem>,
+    pub top_requesters: Vec<RetrospectiveItem>,
+    pub available_years: Vec<i32>,
+    pub available_months: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct PersistedState {
     pub settings: AppSettings,
     pub queue: Vec<QueueItem>,
+    pub paid_requests: Vec<PaidRequest>,
     pub logs: Vec<LogEntry>,
     /// Signed-in Twitch accounts. Tokens are encrypted on disk and never
     /// included in `AppState`, so they never reach the UI.
-    #[serde(default)]
     pub auth: AuthState,
-    #[serde(default)]
     pub channel_points: ChannelPointsState,
+    /// DPAPI-encrypted PixGG private widget URL and local control token.
+    pub secrets: SecretVault,
 }
 
 /// Which signed-in Twitch account something belongs to.
@@ -549,7 +783,7 @@ pub struct PersistedState {
 pub enum AuthSlot {
     /// The account that chats (often a dedicated bot account).
     Bot,
-    /// The channel owner: needed for Channel Points.
+    /// The channel owner: needed for Channel Points and Bits.
     Broadcaster,
 }
 
@@ -557,7 +791,7 @@ impl AuthSlot {
     pub fn label(self) -> &'static str {
         match self {
             AuthSlot::Bot => "bot",
-            AuthSlot::Broadcaster => "broadcaster",
+            AuthSlot::Broadcaster => "streamer",
         }
     }
 }
@@ -633,6 +867,7 @@ pub struct PendingSignIn {
 pub struct AppState {
     pub settings: AppSettings,
     pub queue: Vec<QueueItem>,
+    pub paid_requests: Vec<PaidRequest>,
     pub ready_request: Option<QueueItem>,
     pub logs: Vec<LogEntry>,
     pub bot_status: BotStatus,
@@ -644,18 +879,24 @@ pub struct AppState {
     pub update: Option<UpdateInfo>,
     pub auth: AuthSummary,
     pub channel_points: ChannelPointsStatus,
+    pub pixgg: PixggStatus,
     pub alerts: Vec<Alert>,
     /// Who asked for the song playing now, when it came from the queue.
     pub now_playing_request: Option<NowPlayingRequest>,
     pub listen: ListenStatus,
+    pub history_count: usize,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct NowPlayingRequest {
     pub requested_by: String,
-    /// "twitch", "channel-points" or "dashboard".
+    /// "twitch", "channel-points", "pixgg", "bits" or "dashboard".
     pub source: String,
+    #[serde(default)]
+    pub tier: QueueTier,
+    #[serde(default)]
+    pub paid_amount_label: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -675,7 +916,7 @@ pub struct UpdateInfo {
 }
 
 /// A banner for something the user should know about (a rolled-back
-/// update, a crash last session, Apple Music search trouble).
+/// update, a crash last session, Apple Music search trouble, explicit restriction).
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Alert {
@@ -709,6 +950,7 @@ pub struct TwitchSettingsPatch {
     pub bot_username: Option<String>,
     pub oauth_token: Option<String>,
     pub request_command: Option<String>,
+    pub client_id_override: Option<String>,
     pub auto_connect: Option<bool>,
     pub announce_songs: Option<bool>,
     pub announce_in_bot_channel: Option<bool>,
@@ -719,6 +961,9 @@ pub struct TwitchSettingsPatch {
 pub struct RequestLimitsPatch {
     pub max_queue_size: Option<u32>,
     pub max_per_user: Option<u32>,
+    pub max_per_user_sub_vip: Option<u32>,
+    pub paid_extra_slots: Option<u32>,
+    pub requests_open: Option<bool>,
     pub allow_duplicates: Option<bool>,
     pub allow_links: Option<bool>,
     pub max_track_minutes: Option<u32>,
@@ -728,6 +973,25 @@ pub struct RequestLimitsPatch {
 #[serde(rename_all = "camelCase")]
 pub struct AppleMusicSettingsPatch {
     pub storefront: Option<String>,
+    pub save_to_playlist: Option<bool>,
+    pub playlist_name: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ModerationSettingsPatch {
+    pub block_explicit: Option<bool>,
+    pub blocked_artists: Option<Vec<String>>,
+    pub blocked_tracks: Option<Vec<BlockedTrack>>,
+}
+
+#[derive(Clone, Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PaidRequestsSettingsPatch {
+    pub pixgg_enabled: Option<bool>,
+    pub min_pix_brl: Option<f64>,
+    pub bits_enabled: Option<bool>,
+    pub min_bits: Option<u32>,
 }
 
 #[derive(Clone, Deserialize, Debug, Default)]
@@ -747,6 +1011,8 @@ pub struct SaveSettingsPayload {
     pub player: Option<PlayerSettingsPatch>,
     pub overlay: Option<OverlaySettingsPatch>,
     pub channel_points: Option<ChannelPointsSettingsPatch>,
+    pub moderation: Option<ModerationSettingsPatch>,
+    pub paid: Option<PaidRequestsSettingsPatch>,
 }
 
 #[derive(Clone, Deserialize, Debug, Default)]
@@ -827,10 +1093,13 @@ impl AppSettings {
             }
             if let Some(request_command) = twitch.request_command {
                 self.twitch.request_command = if request_command.trim().is_empty() {
-                    "!request".to_string()
+                    crate::branding::DEFAULT_REQUEST_COMMAND.to_string()
                 } else {
                     request_command.trim().to_string()
                 };
+            }
+            if let Some(client_id_override) = twitch.client_id_override {
+                self.twitch.client_id_override = client_id_override.trim().to_string();
             }
             if let Some(auto_connect) = twitch.auto_connect {
                 self.twitch.auto_connect = auto_connect;
@@ -848,7 +1117,16 @@ impl AppSettings {
                 self.request_limits.max_queue_size = value.clamp(1, 500);
             }
             if let Some(value) = request_limits.max_per_user {
-                self.request_limits.max_per_user = value.clamp(1, 20);
+                self.request_limits.max_per_user = value.clamp(1, 50);
+            }
+            if let Some(value) = request_limits.max_per_user_sub_vip {
+                self.request_limits.max_per_user_sub_vip = value.clamp(1, 50);
+            }
+            if let Some(value) = request_limits.paid_extra_slots {
+                self.request_limits.paid_extra_slots = value.clamp(0, 20);
+            }
+            if let Some(value) = request_limits.requests_open {
+                self.request_limits.requests_open = value;
             }
             if let Some(value) = request_limits.allow_duplicates {
                 self.request_limits.allow_duplicates = value;
@@ -864,10 +1142,16 @@ impl AppSettings {
         if let Some(apple_music) = patch.apple_music {
             if let Some(storefront) = apple_music.storefront {
                 self.apple_music.storefront = if storefront.trim().is_empty() {
-                    "us".to_string()
+                    crate::branding::DEFAULT_STOREFRONT.to_string()
                 } else {
                     storefront.trim().to_lowercase()
                 };
+            }
+            if let Some(save) = apple_music.save_to_playlist {
+                self.apple_music.save_to_playlist = save;
+            }
+            if let Some(name) = apple_music.playlist_name {
+                self.apple_music.playlist_name = name.trim().to_string();
             }
         }
 
@@ -925,6 +1209,35 @@ impl AppSettings {
             }
         }
 
+        if let Some(moderation) = patch.moderation {
+            if let Some(block_explicit) = moderation.block_explicit {
+                self.moderation.block_explicit = block_explicit;
+            }
+            if let Some(blocked_artists) = moderation.blocked_artists {
+                self.moderation.blocked_artists = blocked_artists;
+            }
+            if let Some(blocked_tracks) = moderation.blocked_tracks {
+                self.moderation.blocked_tracks = blocked_tracks;
+            }
+        }
+
+        if let Some(paid) = patch.paid {
+            if let Some(pixgg_enabled) = paid.pixgg_enabled {
+                self.paid.pixgg_enabled = pixgg_enabled;
+            }
+            if let Some(min_pix_brl) = paid.min_pix_brl {
+                if min_pix_brl.is_finite() {
+                    self.paid.min_pix_brl = min_pix_brl.clamp(0.01, 100_000.0);
+                }
+            }
+            if let Some(bits_enabled) = paid.bits_enabled {
+                self.paid.bits_enabled = bits_enabled;
+            }
+            if let Some(min_bits) = paid.min_bits {
+                self.paid.min_bits = min_bits.clamp(1, 1_000_000);
+            }
+        }
+
         self.normalize();
     }
 
@@ -947,11 +1260,47 @@ impl AppSettings {
         self.twitch.bot_username = self.twitch.bot_username.trim().to_string();
         self.twitch.oauth_token = normalize_twitch_oauth_token(&self.twitch.oauth_token);
         self.twitch.request_command = normalize_request_command(&self.twitch.request_command);
+        self.twitch.client_id_override = self
+            .twitch
+            .client_id_override
+            .trim()
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric())
+            .take(64)
+            .collect();
         self.apple_music.storefront = if self.apple_music.storefront.trim().is_empty() {
-            "us".to_string()
+            crate::branding::DEFAULT_STOREFRONT.to_string()
         } else {
             self.apple_music.storefront.trim().to_lowercase()
         };
+        if self.apple_music.playlist_name.trim().is_empty() {
+            self.apple_music.playlist_name = crate::branding::DEFAULT_PLAYLIST_NAME.to_string();
+        }
+        self.request_limits.max_per_user = self.request_limits.max_per_user.clamp(1, 50);
+        self.request_limits.max_per_user_sub_vip =
+            self.request_limits.max_per_user_sub_vip.clamp(1, 50);
+        self.request_limits.paid_extra_slots = self.request_limits.paid_extra_slots.clamp(0, 20);
+        if !self.paid.min_pix_brl.is_finite() || self.paid.min_pix_brl < 0.01 {
+            self.paid.min_pix_brl = 5.0;
+        }
+        self.paid.min_bits = self.paid.min_bits.clamp(1, 1_000_000);
+        self.moderation.blocked_artists = self
+            .moderation
+            .blocked_artists
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        self.moderation.blocked_tracks = self
+            .moderation
+            .blocked_tracks
+            .iter()
+            .filter(|t| {
+                t.id.as_deref().is_some_and(|id| !id.trim().is_empty())
+                    || !t.title.trim().is_empty()
+            })
+            .cloned()
+            .collect();
     }
 }
 
@@ -982,7 +1331,7 @@ pub fn normalize_request_command(value: &str) -> String {
     let word = value.split_whitespace().next().unwrap_or_default();
     let name = word.trim_start_matches('!');
     if name.is_empty() {
-        "!request".to_string()
+        crate::branding::DEFAULT_REQUEST_COMMAND.to_string()
     } else {
         format!("!{name}")
     }
@@ -1028,8 +1377,8 @@ mod tests {
         assert_eq!(normalize_request_command("sr"), "!sr");
         assert_eq!(normalize_request_command("!sr song"), "!sr");
         assert_eq!(normalize_request_command("!!sr"), "!sr");
-        assert_eq!(normalize_request_command("!"), "!request");
-        assert_eq!(normalize_request_command("   "), "!request");
+        assert_eq!(normalize_request_command("!"), "!sr");
+        assert_eq!(normalize_request_command("   "), "!sr");
     }
 
     /// Old alpha state.json files persisted a full "automation" object

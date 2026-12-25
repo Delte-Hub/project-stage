@@ -1,0 +1,10 @@
+// Único ponto de branding no frontend. Troque aqui quando escolher o nome definitivo.
+export const APP_NAME = 'Project Stage'
+export const APP_TAGLINE = 'Pedidos de música da live no Apple Music'
+export const STREAMER_NAME = 'Delte'
+export const DEFAULT_CHANNEL = 'delte__'
+export const DEFAULT_REQUEST_COMMAND = '!sr'
+export const DEFAULT_TWITCH_CLIENT_ID = 'iusqdinm6qcqk11tpyulcnvy6xu4o9'
+export const PIXGG_PAGE_URL = 'https://pixgg.com/delte'
+export const FORK_REPO_URL = 'https://github.com/Delte-Hub/project-stage'
+export const UPSTREAM_REPO_URL = 'https://github.com/kerdylives-beep/applecrap'

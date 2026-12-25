@@ -325,3 +325,124 @@ pub async fn listen_set_offset(
 ) -> Result<crate::models::AppState, String> {
     Ok(context.listen_set_offset(offset_ms).await)
 }
+
+#[tauri::command]
+pub async fn save_pixgg_widget_url(
+    url: String,
+    context: State<'_, Arc<AppContext>>,
+) -> Result<crate::models::AppState, String> {
+    context
+        .save_pixgg_widget_url(&url)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn approve_paid_request(
+    id: String,
+    context: State<'_, Arc<AppContext>>,
+) -> Result<crate::models::AppState, String> {
+    context
+        .approve_paid_request(&id)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn dismiss_paid_request(
+    id: String,
+    context: State<'_, Arc<AppContext>>,
+) -> Result<crate::models::AppState, String> {
+    Ok(context.dismiss_paid_request(&id).await)
+}
+
+#[tauri::command]
+pub async fn set_requests_open(
+    open: bool,
+    context: State<'_, Arc<AppContext>>,
+) -> Result<crate::models::AppState, String> {
+    Ok(context.set_requests_open(open).await)
+}
+
+#[tauri::command]
+pub async fn block_track(
+    id: Option<String>,
+    title: String,
+    artist: String,
+    context: State<'_, Arc<AppContext>>,
+) -> Result<crate::models::AppState, String> {
+    Ok(context.block_track(id, title, artist).await)
+}
+
+#[tauri::command]
+pub async fn unblock_track(
+    index: usize,
+    context: State<'_, Arc<AppContext>>,
+) -> Result<crate::models::AppState, String> {
+    Ok(context.unblock_track(index).await)
+}
+
+#[tauri::command]
+pub async fn block_artist(
+    artist: String,
+    context: State<'_, Arc<AppContext>>,
+) -> Result<crate::models::AppState, String> {
+    Ok(context.block_artist(artist).await)
+}
+
+#[tauri::command]
+pub async fn unblock_artist(
+    artist: String,
+    context: State<'_, Arc<AppContext>>,
+) -> Result<crate::models::AppState, String> {
+    Ok(context.unblock_artist(artist).await)
+}
+
+#[tauri::command]
+pub async fn get_history(
+    search: Option<String>,
+    origin: Option<crate::models::RequestOrigin>,
+    limit: Option<usize>,
+    context: State<'_, Arc<AppContext>>,
+) -> Result<Vec<crate::models::HistoryEntry>, String> {
+    Ok(context
+        .get_history(search.as_deref().unwrap_or(""), origin, limit.unwrap_or(100))
+        .await)
+}
+
+#[tauri::command]
+pub async fn get_ranking(
+    year: Option<i32>,
+    month: Option<u32>,
+    limit: Option<usize>,
+    context: State<'_, Arc<AppContext>>,
+) -> Result<Vec<crate::models::RankingRow>, String> {
+    Ok(context.get_ranking(year, month, limit.unwrap_or(30)).await)
+}
+
+#[tauri::command]
+pub async fn get_retrospective(
+    kind: String,
+    year: i32,
+    month: Option<u32>,
+    context: State<'_, Arc<AppContext>>,
+) -> Result<crate::models::RetrospectiveReport, String> {
+    Ok(context.get_retrospective(&kind, year, month).await)
+}
+
+#[tauri::command]
+pub async fn get_control_token(
+    context: State<'_, Arc<AppContext>>,
+) -> Result<String, String> {
+    Ok(context.get_control_token().await)
+}
+
+#[tauri::command]
+pub async fn regenerate_control_token(
+    context: State<'_, Arc<AppContext>>,
+) -> Result<String, String> {
+    context
+        .regenerate_control_token()
+        .await
+        .map_err(|error| error.to_string())
+}
