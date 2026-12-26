@@ -11,10 +11,13 @@ use crate::models::UpdateInfo;
 const RELEASES_LATEST_URL: &str = crate::branding::FORK_RELEASES_API;
 const UPDATER_USER_AGENT: &str = crate::branding::USER_AGENT;
 
-/// Public half of the ed25519 key that signs releases. Fork builds must be
-/// signed with the fork's own key; upstream AppleCrap signatures are rejected
-/// so an upstream release can never overwrite Project Stage.
-const RELEASE_PUBLIC_KEY: [u8; 32] = [0_u8; 32];
+/// Public half of the ed25519 key that signs Project Stage releases.
+/// Upstream AppleCrap signatures are rejected so an upstream release can
+/// never overwrite Project Stage.
+const RELEASE_PUBLIC_KEY: [u8; 32] = [
+    0x63, 0x8e, 0xec, 0x56, 0x20, 0x63, 0xb6, 0x6a, 0xfe, 0xcc, 0xc5, 0xc9, 0x36, 0xa0, 0xfb, 0xc9,
+    0x71, 0xe5, 0x94, 0xfc, 0xf1, 0x57, 0x99, 0x9d, 0x32, 0xf4, 0xfb, 0x45, 0xe5, 0xb5, 0x96, 0xf4,
+];
 
 #[derive(Deserialize)]
 struct ReleasePayload {
@@ -167,7 +170,12 @@ mod tests {
     const SELFTEST_MESSAGE: &[u8] = b"project-stage-release-signing-selftest";
 
     #[test]
-    fn unconfigured_release_key_rejects_upstream_signatures() {
+    fn configured_release_key_verifies_fork_and_rejects_upstream_signatures() {
+        let fork_sig =
+            "NRCSBnZttD8A6wNLo/qbFVuXX1TsYrXK2vGPf+PinEtScn8RLw5N74VaNmbCRrRO2NDPxYQcCFox60BNX5lLDA==";
+        assert!(verify_release(SELFTEST_MESSAGE, fork_sig).is_ok());
+        assert!(verify_release(b"tampered-payload", fork_sig).is_err());
+
         let upstream_sig =
             "IIy3FdysZcB0Oz2WZuox8naP1b4NPA0pr1ovOmyCK0pHx505jNeChRiKermWzCUN1cGP2rvuVzHYPq+4M3JqBQ==";
         assert!(verify_release(b"applecrap-release-signing-selftest", upstream_sig).is_err());

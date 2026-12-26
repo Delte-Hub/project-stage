@@ -42,18 +42,23 @@ async function signRelease(zipPath) {
   const signaturePath = `${zipPath}.sig`
   await fs.rm(signaturePath, { force: true })
 
-  const keyPath =
-    process.env.PROJECT_STAGE_SIGNING_KEY ||
-    path.join(os.homedir(), '.project-stage', 'release-signing-key.pem')
-  let keyPem
-  try {
-    keyPem = await fs.readFile(keyPath)
-  } catch {
-    console.warn(
-      `\n*** UNSIGNED BUILD: no signing key at ${keyPath}.\n` +
-        '*** Portable zip built successfully without detached signature.\n',
-    )
-    return false
+  let keyPem = null
+  const envPem = process.env.PROJECT_STAGE_SIGNING_KEY_PEM?.trim()
+  if (envPem) {
+    keyPem = Buffer.from(envPem, 'utf8')
+  } else {
+    const keyPath =
+      process.env.PROJECT_STAGE_SIGNING_KEY ||
+      path.join(os.homedir(), '.project-stage', 'release-signing-key.pem')
+    try {
+      keyPem = await fs.readFile(keyPath)
+    } catch {
+      console.warn(
+        `\n*** UNSIGNED BUILD: no signing key at ${keyPath}.\n` +
+          '*** Portable zip built successfully without detached signature.\n',
+      )
+      return false
+    }
   }
 
   const signature = crypto.sign(null, await fs.readFile(zipPath), crypto.createPrivateKey(keyPem))

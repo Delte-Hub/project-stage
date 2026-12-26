@@ -4,8 +4,12 @@ name: CI & Windows Portable Build
 on:
   push:
     branches: [main, beta]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -53,6 +57,8 @@ jobs:
         run: npm run tauri:build
 
       - name: Pack ProjectStage-Windows-Portable.zip
+        env:
+          PROJECT_STAGE_SIGNING_KEY_PEM: ${{ secrets.PROJECT_STAGE_SIGNING_KEY_PEM }}
         run: node scripts/pack-portable.mjs
 
       - name: Windows MSVC Smoke Test & Security Verification
@@ -178,5 +184,35 @@ jobs:
           name: ProjectStage-Windows-Portable
           path: |
             release/portable/ProjectStage-Windows-Portable.zip
+            release/portable/ProjectStage-Windows-Portable.zip.sig
             release/portable/windows-smoke-test.log
           retention-days: 30
+
+      - name: Publish signed GitHub Release (on v* tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "${{ github.ref_name }}"
+          $zip = "release/portable/ProjectStage-Windows-Portable.zip"
+          $sig = "release/portable/ProjectStage-Windows-Portable.zip.sig"
+          $exe = "release/portable/ProjectStage/ProjectStage.exe"
+          if (-not (Test-Path $sig)) {
+            throw "FATAL: Signed release requires $sig (missing PROJECT_STAGE_SIGNING_KEY_PEM secret)."
+          }
+          $notes = @(
+            "### Project Stage $tag (Windows MSVC — Produção)",
+            '',
+            '- **Download direto (sem precisar descompactar):** clique em **ProjectStage.exe** abaixo e coloque numa pasta com permissão de escrita.',
+            '- **Ou pacote portátil completo:** baixe **ProjectStage-Windows-Portable.zip**.',
+            '- **Auto-update ativado:** a partir desta versão, o próprio `ProjectStage.exe` verifica e instala novas versões automaticamente por dentro do app, mantendo sua pasta `data/` intacta.'
+          ) -join "`n"
+
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $exe $zip $sig --clobber
+          } else {
+            gh release create $tag $exe $zip $sig --title "Project Stage $tag" --notes $notes
+          }
