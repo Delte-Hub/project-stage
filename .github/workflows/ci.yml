@@ -80,14 +80,14 @@ jobs:
           if ($machine -ne 0x8664) { throw ("Unexpected PE machine: 0x{0:X}" -f $machine) }
           Log ("PE x64 verified (machine=0x{0:X}, MSVC release)" -f $machine)
 
-          # 2. Verify production build does NOT point to dev server 127.0.0.1:1420
+          # 2. Verify Tauri custom-protocol embedded production dist/ assets inside the exe
           $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
-          if ($ascii.Contains("http://127.0.0.1:1420")) {
-            throw "FATAL: Dev URL http://127.0.0.1:1420 found in production binary!"
+          if (-not $ascii.Contains("stage-icon.svg") -or -not $ascii.Contains("montserrat-500-latin.woff2")) {
+            throw "FATAL: Embedded dist/ assets not found in binary (custom-protocol may be missing)!"
           }
-          Log "Confirmed: production custom-protocol build (no http://127.0.0.1:1420 dev URL)."
+          Log "Confirmed: production custom-protocol build (dist/ frontend assets embedded inside ProjectStage.exe)."
 
-          # 3. Launch ProjectStage.exe and verify no 0xc0000005 crash + local server endpoints
+          # 3. Launch ProjectStage.exe (with NO dev server on 127.0.0.1:1420) and verify no 0xc0000005 crash
           $proc = Start-Process -FilePath $exe -WorkingDirectory $workDir -PassThru
           Log "Launched ProjectStage.exe (PID=$($proc.Id))"
 
@@ -129,12 +129,10 @@ jobs:
           try {
             Invoke-WebRequest -Uri "http://127.0.0.1:4747/dock" -UseBasicParsing -TimeoutSec 2 | Out-Null
             throw "SECURITY FAIL: /dock succeeded without token!"
-          } catch [System.Net.WebException] {
-            $code = [int]$_.Exception.Response.StatusCode
-            if ($code -ne 403) { throw "Expected 403 for /dock without token, got $code" }
-            Log "Security OK: GET /dock without token -> HTTP 403 Forbidden"
           } catch {
-            if ($_.Exception.Response.StatusCode.value__ -ne 403) { throw }
+            $statusCode = $null
+            if ($_.Exception.Response) { $statusCode = [int]$_.Exception.Response.StatusCode }
+            if ($statusCode -ne 403) { throw "Expected 403 for /dock without token, got $statusCode" }
             Log "Security OK: GET /dock without token -> HTTP 403 Forbidden"
           }
 
@@ -149,14 +147,27 @@ jobs:
             Log "Security OK: POST /control/skip without token -> HTTP 403 Forbidden"
           }
 
-          # 7. Verify process is still alive (no crash), then stop cleanly
+          # 7. Verify DNS-rebinding protection (Host: evil.com:4747 -> 403)
+          $tcp = New-Object System.Net.Sockets.TcpClient("127.0.0.1", 4747)
+          $stream = $tcp.GetStream()
+          $reqBytes = [System.Text.Encoding]::ASCII.GetBytes("GET /state.json HTTP/1.1`r`nHost: evil.com:4747`r`nConnection: close`r`n`r`n")
+          $stream.Write($reqBytes, 0, $reqBytes.Length)
+          $reader = New-Object System.IO.StreamReader($stream)
+          $firstLine = $reader.ReadLine()
+          $tcp.Close()
+          if (-not ($firstLine -like "*403*")) {
+            throw "SECURITY FAIL: DNS rebinding Host: evil.com was not rejected with 403 (got: $firstLine)"
+          }
+          Log "Security OK: Host: evil.com:4747 -> $firstLine"
+
+          # 8. Verify process is still alive (no 0xc0000005 crash), then stop cleanly
           if ($proc.HasExited) {
             throw ("ProjectStage.exe crashed during test with exit code 0x{0:X}" -f $proc.ExitCode)
           }
           Stop-Process -Id $proc.Id -Force
           Log "Process ran cleanly without crash and stopped cleanly."
 
-          # 8. Check portable data folder creation & re-pack clean portable zip (without test data)
+          # 9. Check portable data folder creation
           $dataFiles = Get-ChildItem -Path (Join-Path $workDir "data") -ErrorAction SilentlyContinue
           Log "Portable data dir entries after run: $(($dataFiles | ForEach-Object Name) -join ', ')"
           Log "=== ALL WINDOWS SMOKE CHECKS PASSED ==="
