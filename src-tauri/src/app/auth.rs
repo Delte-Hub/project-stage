@@ -118,7 +118,7 @@ impl AppContext {
         let login = info.login.clone();
         let reconnect_chat;
 
-        {
+        let should_connect_chat = {
             let mut persisted = self.persisted.write().await;
             *persisted.auth.slot_mut(slot) = Some(TwitchAuth {
                 login: info.login,
@@ -131,7 +131,9 @@ impl AppContext {
             if slot == AuthSlot::Broadcaster && persisted.settings.twitch.channel.trim().is_empty() {
                 persisted.settings.twitch.channel = login.clone();
             }
-        }
+            persisted.settings.twitch.auto_connect = true;
+            !persisted.settings.twitch.channel.trim().is_empty()
+        };
         {
             let mut runtime = self.runtime.write().await;
             runtime.pending_sign_in = None;
@@ -143,13 +145,13 @@ impl AppContext {
         self.save_persisted().await?;
         self.add_log(
             LogLevel::Info,
-            format!("Signed in to Twitch as @{login} ({}).", slot.label()),
+            format!("Conectado na Twitch como @{login} ({}).", slot.label()),
         )
         .await;
         self.emit_state().await;
 
-        // A new chat identity only takes effect on a fresh connection.
-        if reconnect_chat {
+        // Connect (or reconnect with the new identity) automatically so !sr works right away.
+        if reconnect_chat || should_connect_chat {
             let _ = self.connect_bot().await;
         }
         if slot == AuthSlot::Broadcaster {

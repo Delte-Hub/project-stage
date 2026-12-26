@@ -119,11 +119,31 @@ impl AppleCatalog {
         settings: &AppleMusicSettings,
         block_explicit: bool,
     ) -> Result<Vec<TrackMatch>> {
+        let search_term = clean_search_term(query);
         let mut matches = self
-            .fetch_itunes_tracks(query, settings, block_explicit)
+            .fetch_itunes_tracks(query, &search_term, settings, block_explicit)
             .await?;
+
+        // If "nome da musica - nome do cantor" returned 0 hits on iTunes, retry searching
+        // by song title alone while still scoring/ranking against both title & artist.
         if matches.is_empty() {
-            let mut web = self.fetch_web_search_tracks(query, settings).await?;
+            if let Some((left, right)) = split_title_artist(query) {
+                let mut fallback = self
+                    .fetch_itunes_tracks(query, &left, settings, block_explicit)
+                    .await
+                    .unwrap_or_default();
+                if fallback.is_empty() {
+                    fallback = self
+                        .fetch_itunes_tracks(query, &right, settings, block_explicit)
+                        .await
+                        .unwrap_or_default();
+                }
+                matches = fallback;
+            }
+        }
+
+        if matches.is_empty() {
+            let mut web = self.fetch_web_search_tracks(query, &search_term, settings).await?;
             if let Some(first) = web.first_mut() {
                 self.fill_in_details(first, settings).await;
             }
@@ -135,7 +155,7 @@ impl AppleCatalog {
 
         if !is_confident(query, &matches) {
             let web = self
-                .fetch_web_search_tracks(query, settings)
+                .fetch_web_search_tracks(query, &search_term, settings)
                 .await
                 .unwrap_or_default();
             if let Some(mut better) = pick_web_result(query, &matches[0], web) {
@@ -160,13 +180,14 @@ impl AppleCatalog {
 
     async fn fetch_itunes_tracks(
         &self,
-        query: &str,
+        original_query: &str,
+        search_term: &str,
         settings: &AppleMusicSettings,
         block_explicit: bool,
     ) -> Result<Vec<TrackMatch>> {
         let mut url = reqwest::Url::parse(ITUNES_SEARCH_BASE)?;
         url.query_pairs_mut()
-            .append_pair("term", query)
+            .append_pair("term", search_term)
             .append_pair("country", &settings.storefront.to_uppercase())
             .append_pair("media", "music")
             .append_pair("entity", "song")
@@ -197,7 +218,7 @@ impl AppleCatalog {
                 }
             })
             .filter_map(|song| {
-                let score = score_track(query, &song);
+                let score = score_track(original_query, &song);
                 song.into_track_match(&settings.storefront)
                     .map(|track| (track, score))
             })
@@ -209,18 +230,21 @@ impl AppleCatalog {
 
     async fn fetch_web_search_tracks(
         &self,
-        query: &str,
+        original_query: &str,
+        search_term: &str,
         settings: &AppleMusicSettings,
     ) -> Result<Vec<TrackMatch>> {
-        let search_url = Self::build_search_url(query, &settings.storefront);
+        let search_url = Self::build_search_url(search_term, &settings.storefront);
         let response = self.client.get(&search_url).send().await?;
         let response = response
             .error_for_status()
             .context("Apple Music web search request failed")?;
         let html = response.text().await?;
         let document = Html::parse_document(&html);
+        // Accept any locale (English "Song", Portuguese "Música"/"Canção", etc.);
+        // `parse_song_aria_label` filters to actual song cards.
         let song_selector =
-            Selector::parse("[data-testid='top-search-result'][aria-label*='Song']")
+            Selector::parse("[data-testid='top-search-result'][aria-label]")
                 .expect("valid selector");
         // Song results link to the album with `?i=`; newer pages may link to
         // `/song/` instead, so accept both.
@@ -269,7 +293,7 @@ impl AppleCatalog {
             return Ok(matches);
         }
 
-        rank_web_tracks(query, &mut matches);
+        rank_web_tracks(original_query, &mut matches);
         Ok(matches)
     }
 
@@ -650,7 +674,65 @@ fn score_track(query: &str, song: &ItunesSong) -> i32 {
         score += 2;
     }
 
+    // Structured bonus when the viewer writes "nome da musica - nome do cantor" (or "cantor - musica").
+    if let Some((left, right)) = split_title_artist(query) {
+        let left_norm = strip_featuring(&normalize_text(&left));
+        let right_norm = normalize_text(&right);
+        let raw_artist = song.artist_name.as_deref().unwrap_or_default();
+
+        let title_matches_left = !left_norm.is_empty()
+            && (title == left_norm
+                || title.contains(&left_norm)
+                || token_overlap(&title, &left_norm) >= 0.6);
+        let artist_matches_right = !right_norm.is_empty()
+            && (artist == right_norm
+                || artist.contains(&right_norm)
+                || right_norm.contains(&artist)
+                || artist_named_in(&right_norm, raw_artist)
+                || token_overlap(&artist, &right_norm) >= 0.5);
+
+        let title_matches_right = !right_norm.is_empty()
+            && (title == right_norm
+                || title.contains(&right_norm)
+                || token_overlap(&title, &right_norm) >= 0.6);
+        let artist_matches_left = !left_norm.is_empty()
+            && (artist == left_norm
+                || artist.contains(&left_norm)
+                || left_norm.contains(&artist)
+                || artist_named_in(&left_norm, raw_artist)
+                || token_overlap(&artist, &left_norm) >= 0.5);
+
+        if title_matches_left && artist_matches_right {
+            score += 320;
+        } else if title_matches_right && artist_matches_left {
+            score += 260;
+        }
+    }
+
     score
+}
+
+/// Splits queries written as "nome da musica - nome do cantor" (supporting `-`, `–`, `—`).
+fn split_title_artist(query: &str) -> Option<(String, String)> {
+    for sep in [" - ", " – ", " — "] {
+        if let Some((left, right)) = query.split_once(sep) {
+            let l = left.trim();
+            let r = right.trim();
+            if !l.is_empty() && !r.is_empty() {
+                return Some((l.to_string(), r.to_string()));
+            }
+        }
+    }
+    None
+}
+
+/// Removes ` - ` / ` – ` / ` — ` separators before sending the term to iTunes Search API.
+fn clean_search_term(query: &str) -> String {
+    if let Some((left, right)) = split_title_artist(query) {
+        format!("{left} {right}")
+    } else {
+        query.trim().to_string()
+    }
 }
 
 /// Best site search result first, duplicates dropped.
@@ -702,7 +784,11 @@ fn parse_song_aria_label(value: &str) -> Option<(String, String)> {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>();
 
-    if parts.len() < 3 || !parts[1].eq_ignore_ascii_case("song") {
+    if parts.len() < 3 {
+        return None;
+    }
+    let kind = normalize_text(parts[1]);
+    if !matches!(kind.as_str(), "song" | "musica" | "cancao") {
         return None;
     }
 
@@ -989,5 +1075,39 @@ mod tests {
 
         let query = "humble kendrick lamar";
         assert!(score_track(query, &explicit) > score_track(query, &cleaned));
+    }
+
+    #[test]
+    fn parses_portuguese_song_aria_label() {
+        let parsed = parse_song_aria_label(
+            "Evidências\u{2004}\u{00B7}\u{2004}Música\u{2004}\u{00B7}\u{2004}Chitãozinho & Xororó",
+        );
+        assert_eq!(
+            parsed,
+            Some((
+                "Evidências".to_string(),
+                "Chitãozinho & Xororó".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn parses_and_scores_title_dash_artist_format() {
+        assert_eq!(
+            split_title_artist("Evidências - Chitãozinho & Xororó"),
+            Some((
+                "Evidências".to_string(),
+                "Chitãozinho & Xororó".to_string()
+            ))
+        );
+        assert_eq!(
+            clean_search_term("Starboy – The Weeknd"),
+            "Starboy The Weeknd"
+        );
+
+        let right_singer = itunes("Evidências", "Chitãozinho & Xororó", "Cowboy do Asfalto");
+        let wrong_singer = itunes("Evidências", "Outro Cantor", "Covers");
+        let query = "Evidências - Chitãozinho & Xororó";
+        assert!(score_track(query, &right_singer) > score_track(query, &wrong_singer) + 300);
     }
 }

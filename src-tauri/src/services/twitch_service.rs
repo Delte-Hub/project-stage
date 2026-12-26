@@ -523,10 +523,22 @@ fn classify(line: &str, own_login: &str) -> Inbound {
             }
         }
         "PRIVMSG" => match privmsg_from(&parsed) {
-            Some(message) if !message.login.eq_ignore_ascii_case(own_login) => {
-                Inbound::Chat(message)
+            Some(message) => {
+                let cleaned = strip_invisible_chars(&message.message);
+                let is_own = message.login.eq_ignore_ascii_case(own_login);
+                // Ignore the bot's own normal replies (which start with @user or status text)
+                // so it never loops, but ALLOW commands starting with `!` (or Cheers) so the
+                // streamer can use `!sr`, `!skip`, `!song`, `!queue`, `!remove` from their own account.
+                if is_own && !cleaned.starts_with('!') && message.bits == 0 {
+                    Inbound::Other
+                } else {
+                    Inbound::Chat(ChatMessage {
+                        message: cleaned,
+                        ..message
+                    })
+                }
             }
-            _ => Inbound::Other,
+            None => Inbound::Other,
         },
         _ => Inbound::Other,
     }
@@ -711,12 +723,41 @@ pub struct ChatMessage {
     pub msg_id: Option<String>,
 }
 
+/// Strips invisible duplicate-bypass characters injected by 7TV / Chatterino / BTTV
+/// (such as U+E0000, U+034F, ZWSP, BOM) so `!sr` always parses cleanly.
+fn strip_invisible_chars(input: &str) -> String {
+    input
+        .chars()
+        .filter(|&c| {
+            !matches!(
+                c,
+                '\u{034F}'
+                    | '\u{200B}'
+                    | '\u{200C}'
+                    | '\u{200D}'
+                    | '\u{FEFF}'
+                    | '\u{E0000}'..='\u{E007F}'
+            )
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 /// Runs one chat command and returns the reply to post, if any.
 /// Preserves all 6 literal AppleCrap commands: request_command (!sr), !remove, !song, !queue, !listen, !skip.
 async fn handle_chat_command(context: &Arc<AppContext>, message: &ChatMessage) -> Option<String> {
-    let text = message.message.trim();
+    let cleaned = strip_invisible_chars(&message.message);
+    let text = cleaned.as_str();
     let settings = context.current_settings().await;
-    let request_command = settings.twitch.request_command.trim().to_lowercase();
+    let raw_cmd = settings.twitch.request_command.trim().to_lowercase();
+    let request_command = if raw_cmd.is_empty() {
+        "!sr".to_string()
+    } else if raw_cmd.starts_with('!') {
+        raw_cmd
+    } else {
+        format!("!{raw_cmd}")
+    };
 
     // Paid request via Bits (Cheer): requires !sr in the message.
     // Above minimum -> enters "Pedidos pagos" for manual approval by the streamer.
@@ -1104,11 +1145,25 @@ mod tests {
 
     #[tokio::test]
     async fn own_messages_are_ignored() {
-        let (_, _, events) = run_scripted(
-            b":bot!bot@bot.tmi.twitch.tv PRIVMSG #chan :!sr echo\r\n:tmi.twitch.tv RECONNECT\r\n",
+        // Bot's own normal replies (e.g. "@viewer Na fila...") must be ignored to prevent loops.
+        let (_, _, reply_events) = run_scripted(
+            b":bot!bot@bot.tmi.twitch.tv PRIVMSG #chan :@viewer Na fila (#1): Starboy\r\n:tmi.twitch.tv RECONNECT\r\n",
         )
         .await;
-        assert!(events.is_empty());
+        assert!(reply_events.is_empty());
+
+        // Streamer typing a !sr command from their own signed-in account MUST work (even with 7TV U+E0000).
+        let (_, _, cmd_events) = run_scripted(
+            ":bot!bot@bot.tmi.twitch.tv PRIVMSG #chan :!sr Evidências - Chitãozinho & Xororó \u{E0000}\r\n:tmi.twitch.tv RECONNECT\r\n".as_bytes(),
+        )
+        .await;
+        assert_eq!(cmd_events.len(), 1);
+        match &cmd_events[0] {
+            SessionEvent::Chat(msg) => {
+                assert_eq!(msg.message, "!sr Evidências - Chitãozinho & Xororó");
+            }
+            _ => panic!("expected Chat event for broadcaster !sr command"),
+        }
     }
 
     #[test]
