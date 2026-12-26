@@ -290,7 +290,7 @@ function NeedsAttentionPanel({ store, items }: { store: AppStore; items: QueueIt
                     className={cx(s.btn, s.btnSmall, s.btnPrimary)}
                     onClick={() => store.reviewRequestById(item.id)}
                   >
-                    {reviewing ? 'Escolhendo…' : 'Escolher versão'}
+                    {reviewing ? 'Escolhendo…' : 'Buscar outra'}
                   </button>
                   <button
                     type="button"
@@ -301,6 +301,47 @@ function NeedsAttentionPanel({ store, items }: { store: AppStore; items: QueueIt
                   </button>
                 </div>
               </li>
+              {item.suggestions && item.suggestions.length > 0 ? (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '6px',
+                    padding: '6px 12px 10px 44px',
+                  }}
+                >
+                  {item.suggestions.slice(0, 3).map((option) => (
+                    <div
+                      key={option.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '10px',
+                        padding: '6px 10px',
+                        borderRadius: '10px',
+                        background: 'rgba(11, 15, 29, 0.72)',
+                        border: '1px solid rgba(143, 240, 255, 0.25)',
+                      }}
+                    >
+                      <Art url={option.artworkUrl} title={option.title} className={s.rowArt} />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div className={s.rowTitle}>{option.title}</div>
+                        <div className={s.rowSub}>
+                          {[option.artistName, option.albumName].filter(Boolean).join(' · ')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className={cx(s.btn, s.btnSmall, s.btnPrimary)}
+                        disabled={store.busyAction === 'approve-request'}
+                        onClick={() => void store.approveSuggestion(item.id, option)}
+                      >
+                        Escolher
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
               {reviewing ? <ReviewPanel store={store} /> : null}
             </div>
           )

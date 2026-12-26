@@ -189,6 +189,24 @@ export async function getRetrospective(kind: 'monthly' | 'annual', year: number,
   return invoke<RetrospectiveReport>('get_retrospective', { kind, year, month: month ?? null })
 }
 
+export async function setRetrospectiveOverlay(
+  visible: boolean,
+  kind: 'monthly' | 'annual',
+  year: number,
+  month?: number | null,
+) {
+  return invoke<AppState>('set_retrospective_overlay', {
+    visible,
+    kind,
+    year,
+    month: month ?? null,
+  })
+}
+
+export async function fetchArtworkDataUrl(url: string) {
+  return invoke<string | null>('fetch_artwork_data_url', { url })
+}
+
 export async function getControlToken() {
   return invoke<string>('get_control_token')
 }

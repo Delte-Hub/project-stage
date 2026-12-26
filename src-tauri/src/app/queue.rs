@@ -36,6 +36,33 @@ impl AppContext {
         tier: crate::models::QueueTier,
         paid_amount_label: Option<String>,
     ) -> CommandResult {
+        self.process_request_with_redemption(
+            requested_by,
+            query,
+            is_privileged,
+            source,
+            tier,
+            paid_amount_label,
+            None,
+        )
+        .await
+        .0
+    }
+
+    /// Processes a request and returns `(CommandResult, sent_to_needs_attention)`.
+    /// When `is_confident` is false (or no match is found), the request is NOT
+    /// placed into the active queue — it goes to `needs_attention` with up to 3
+    /// suggested options and holds any attached Channel Points redemption.
+    pub(super) async fn process_request_with_redemption(
+        self: &Arc<Self>,
+        requested_by: &str,
+        query: &str,
+        is_privileged: bool,
+        source: &str,
+        tier: crate::models::QueueTier,
+        paid_amount_label: Option<String>,
+        pending_redemption: Option<crate::models::PendingRedemption>,
+    ) -> (CommandResult, bool) {
         let query = query.trim();
         let snapshot = self.persisted.read().await.clone();
 
@@ -47,45 +74,56 @@ impl AppContext {
             is_privileged,
             tier,
         ) {
-            return CommandResult::error(message);
+            return (CommandResult::error(message), false);
         }
 
         let mut track = None;
+        let mut suggestions: Vec<crate::models::TrackMatch> = Vec::new();
         let mut match_confidence = None;
         match self
             .apple_catalog
-            .search_top_track_with_policy(
+            .resolve_request_with_policy(
                 query,
                 &snapshot.settings.apple_music,
                 snapshot.settings.moderation.block_explicit && !is_privileged,
             )
             .await
         {
-            Ok(found) => {
-                if let Some(found_track) = found {
-                    if let Err(message) = queue_engine::ensure_track_allowed(
-                        &snapshot.queue,
-                        &snapshot.settings,
-                        &found_track,
-                        is_privileged,
-                    ) {
-                        return CommandResult::error(message);
-                    }
-                    match_confidence = Some(queue_engine::estimate_match_confidence(
-                        query,
-                        &found_track.title,
-                        &found_track.artist_name,
-                    ));
-                    track = Some(found_track);
-                } else {
-                    self.add_log(
-                        LogLevel::Info,
-                        format!(
-                            "Nenhuma faixa encontrada no Apple Music para \"{query}\". Enviando para revisão manual."
-                        ),
-                    )
-                    .await;
+            Ok(crate::services::apple_catalog::CatalogSearchOutcome::Confident(found_track)) => {
+                if let Err(message) = queue_engine::ensure_track_allowed(
+                    &snapshot.queue,
+                    &snapshot.settings,
+                    &found_track,
+                    is_privileged,
+                ) {
+                    return (CommandResult::error(message), false);
                 }
+                match_confidence = Some(queue_engine::estimate_match_confidence(
+                    query,
+                    &found_track.title,
+                    &found_track.artist_name,
+                ));
+                track = Some(found_track);
+            }
+            Ok(crate::services::apple_catalog::CatalogSearchOutcome::Uncertain(options)) => {
+                suggestions = options;
+                self.add_log(
+                    LogLevel::Info,
+                    format!(
+                        "Busca incerta para \"{query}\" ({} opções). Enviando para Precisa de atenção.",
+                        suggestions.len()
+                    ),
+                )
+                .await;
+            }
+            Ok(crate::services::apple_catalog::CatalogSearchOutcome::NotFound) => {
+                self.add_log(
+                    LogLevel::Info,
+                    format!(
+                        "Nenhuma faixa encontrada no Apple Music para \"{query}\". Enviando para Precisa de atenção."
+                    ),
+                )
+                .await;
             }
             Err(error) => {
                 self.add_log(
@@ -127,7 +165,7 @@ impl AppContext {
                 None => Ok(()),
             });
             if let Err(message) = live_check {
-                return CommandResult::error(message);
+                return (CommandResult::error(message), false);
             }
             if track.is_some() {
                 inserted_position =
@@ -137,10 +175,15 @@ impl AppContext {
                 attention_item.resolution = ResolutionStatus::ManualReview;
                 attention_item.requires_manual_review = true;
                 attention_item.handoff_state = QueueHandoffState::ManualReview;
-                attention_item.handoff_note = Some(
+                attention_item.suggestions = suggestions.clone();
+                attention_item.pending_redemption = pending_redemption;
+                attention_item.handoff_note = Some(if suggestions.is_empty() {
                     "Nenhuma correspondência automática no Apple Music. Escolha a versão certa ou remova."
-                        .to_string(),
-                );
+                        .to_string()
+                } else {
+                    "Busca sem certeza — escolha uma das opções abaixo com 1 clique ou remova."
+                        .to_string()
+                });
                 attention_item.handoff_updated_at = Some(crate::models::now_iso());
                 persisted.needs_attention.push(attention_item);
                 inserted_position = 0;
@@ -169,21 +212,28 @@ impl AppContext {
             } else {
                 String::new()
             };
-            CommandResult::ok(format!(
-                "Na fila (#{inserted_position}{tier_suffix}): {} — {}.",
-                track.title, track.artist_name
-            ))
+            (
+                CommandResult::ok(format!(
+                    "Na fila (#{inserted_position}{tier_suffix}): {} — {}.",
+                    track.title, track.artist_name
+                )),
+                false,
+            )
         } else {
             self.add_log(
                 LogLevel::Warn,
                 format!(
-                    "Pedido \"{query}\" de @{requested_by} movido para Precisa de atenção (sem correspondência automática)."
+                    "Pedido \"{query}\" de @{requested_by} movido para Precisa de atenção ({} opções).",
+                    suggestions.len()
                 ),
             )
             .await;
-            CommandResult::ok(format!(
-                "@{requested_by} não encontrei \"{query}\" automaticamente no Apple Music. Movi para \"Precisa de atenção\" para o streamer escolher a versão certa."
-            ))
+            (
+                CommandResult::ok(format!(
+                    "@{requested_by}, não achei certinho. Manda o link ou o nome do cantor junto."
+                )),
+                true,
+            )
         }
     }
 
@@ -460,15 +510,28 @@ impl AppContext {
     }
 
     pub async fn remove_request(self: &Arc<Self>, id: &str) -> AppState {
-        let removed = {
+        let (removed_from_queue, removed_from_attention) = {
             let mut persisted = self.persisted.write().await;
             let removed_from_queue = persisted.queue.iter().find(|item| item.id == id).cloned();
+            let removed_from_attention = persisted
+                .needs_attention
+                .iter()
+                .find(|item| item.id == id)
+                .cloned();
             persisted.queue.retain(|item| item.id != id);
             persisted.needs_attention.retain(|item| item.id != id);
-            removed_from_queue
+            (removed_from_queue, removed_from_attention)
         };
-        if let Some(item) = removed {
+        if let Some(item) = removed_from_queue {
             self.withdraw_from_player(&item).await;
+            if let Some(pending) = item.pending_redemption.as_ref() {
+                self.settle_pending_redemption(pending, false).await;
+            }
+        }
+        if let Some(item) = removed_from_attention {
+            if let Some(pending) = item.pending_redemption.as_ref() {
+                self.settle_pending_redemption(pending, false).await;
+            }
         }
         let _ = self.save_persisted().await;
         self.emit_state().await;
@@ -508,6 +571,9 @@ impl AppContext {
         match removed {
             Some(item) => {
                 self.withdraw_from_player(&item).await;
+                if let Some(pending) = item.pending_redemption.as_ref() {
+                    self.settle_pending_redemption(pending, false).await;
+                }
                 let _ = self.save_persisted().await;
                 self.emit_state().await;
                 self.add_log(
@@ -847,15 +913,22 @@ impl AppContext {
                 .ok_or_else(|| anyhow!("Nenhum pedido disponível para aprovar."))?
         };
 
-        let restored = {
+        let (restored, pending_redemption) = {
             let mut persisted = self.persisted.write().await;
             let PersistedState {
                 queue,
                 needs_attention,
                 ..
             } = &mut *persisted;
-            restore_item_from_attention(queue, needs_attention, &target_id, payload.track.clone())?
+            let mut restored =
+                restore_item_from_attention(queue, needs_attention, &target_id, payload.track.clone())?;
+            let pending = restored.pending_redemption.take();
+            (restored, pending)
         };
+
+        if let Some(pending) = pending_redemption.as_ref() {
+            self.settle_pending_redemption(pending, true).await;
+        }
 
         if let Some(track) = restored.track.as_ref() {
             self.record_accepted_request(&restored, track).await;
@@ -1124,11 +1197,14 @@ pub(crate) fn restore_item_from_attention(
 
     item.requires_manual_review = false;
     item.explicit_restricted = false;
+    item.suggestions.clear();
     item.handoff_state = QueueHandoffState::ReadyToSend;
     item.handoff_note = Some("Versão corrigida e recolocada na fila.".to_string());
     item.handoff_updated_at = Some(crate::models::now_iso());
 
-    queue_engine::insert_with_priority(queue, item.clone());
+    let mut queued_copy = item.clone();
+    queued_copy.pending_redemption = None;
+    queue_engine::insert_with_priority(queue, queued_copy);
     Ok(item)
 }
 
@@ -1483,6 +1559,92 @@ mod tests {
         assert!(persisted.queue.is_empty());
         assert_eq!(persisted.needs_attention.len(), 1);
         assert_eq!(persisted.needs_attention[0].id, "q3");
+    }
+
+    #[test]
+    fn channel_points_in_needs_attention_holds_redemption_for_fulfill_on_pick_and_refund_on_remove() {
+        let mut queue: Vec<QueueItem> = Vec::new();
+        let mut needs_attention: Vec<QueueItem> = Vec::new();
+
+        // Request 1: Channel Points request in Precisa de atenção -> streamer picks an option -> fulfilled!
+        let mut cp_pick = queue_engine::build_queue_item(
+            "viewer_pick",
+            "Stay",
+            "channel-points",
+            None,
+            None,
+        );
+        cp_pick.id = "cp-1".to_string();
+        cp_pick.requires_manual_review = true;
+        cp_pick.handoff_state = QueueHandoffState::ManualReview;
+        cp_pick.suggestions = vec![TrackMatch {
+            id: "track-rihanna".to_string(),
+            title: "Stay".to_string(),
+            artist_name: "Rihanna".to_string(),
+            album_name: "Unapologetic".to_string(),
+            duration_ms: Some(240_000),
+            url: "https://music.apple.com/br/song/track-rihanna".to_string(),
+            artwork_url: None,
+            explicit: false,
+            is_cleaned: false,
+        }];
+        cp_pick.pending_redemption = Some(crate::models::PendingRedemption {
+            broadcaster_id: "b1".to_string(),
+            reward_id: "rw1".to_string(),
+            redemption_id: "red-pick-1".to_string(),
+            user_login: "viewer_pick".to_string(),
+        });
+
+        // Request 2: Channel Points request in Precisa de atenção -> streamer removes it -> refunded!
+        let mut cp_remove = queue_engine::build_queue_item(
+            "viewer_rm",
+            "Musica Errada",
+            "channel-points",
+            None,
+            None,
+        );
+        cp_remove.id = "cp-2".to_string();
+        cp_remove.requires_manual_review = true;
+        cp_remove.handoff_state = QueueHandoffState::ManualReview;
+        cp_remove.pending_redemption = Some(crate::models::PendingRedemption {
+            broadcaster_id: "b1".to_string(),
+            reward_id: "rw1".to_string(),
+            redemption_id: "red-rm-2".to_string(),
+            user_login: "viewer_rm".to_string(),
+        });
+
+        needs_attention.push(cp_pick);
+        needs_attention.push(cp_remove);
+
+        // Streamer chooses suggestion #1 for cp-1:
+        let chosen_track = needs_attention[0].suggestions[0].clone();
+        let restored = restore_item_from_attention(
+            &mut queue,
+            &mut needs_attention,
+            "cp-1",
+            Some(chosen_track),
+        )
+        .expect("cp-1 should be restored");
+        // Returned item carries the pending redemption so approve_request fulfills it on Twitch:
+        assert_eq!(
+            restored.pending_redemption.as_ref().map(|p| p.redemption_id.as_str()),
+            Some("red-pick-1")
+        );
+        // Queued copy has track matched, suggestions cleared, and no lingering pending redemption:
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].id, "cp-1");
+        assert!(queue[0].suggestions.is_empty());
+        assert!(queue[0].pending_redemption.is_none());
+
+        // Streamer removes cp-2 from Precisa de atenção:
+        let removed_pos = needs_attention.iter().position(|i| i.id == "cp-2").unwrap();
+        let removed_item = needs_attention.remove(removed_pos);
+        // Removed item carries the pending redemption so remove_request cancels/refunds it on Twitch:
+        assert_eq!(
+            removed_item.pending_redemption.as_ref().map(|p| p.redemption_id.as_str()),
+            Some("red-rm-2")
+        );
+        assert!(needs_attention.is_empty());
     }
 }
 

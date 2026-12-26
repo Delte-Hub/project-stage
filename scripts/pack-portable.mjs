@@ -108,8 +108,9 @@ function compressDirectory(sourceDir, outputZip) {
   if (process.platform === 'win32') {
     const command = [
       "$ErrorActionPreference = 'Stop'",
+      'Add-Type -AssemblyName System.IO.Compression.FileSystem',
       `if (Test-Path -LiteralPath '${outputZip}') { Remove-Item -LiteralPath '${outputZip}' -Force }`,
-      `Compress-Archive -Path '${sourceDir}\\*' -DestinationPath '${outputZip}' -Force`,
+      `[System.IO.Compression.ZipFile]::CreateFromDirectory('${sourceDir}', '${outputZip}', [System.IO.Compression.CompressionLevel]::Optimal, $false)`,
     ].join('; ')
 
     return new Promise((resolve, reject) => {

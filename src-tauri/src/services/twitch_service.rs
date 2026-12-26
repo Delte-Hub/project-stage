@@ -636,7 +636,12 @@ async fn event_worker(
             }
             SessionEvent::Chat(message) => {
                 if let Some(reply) = handle_chat_command(&context, &message).await {
-                    let _ = outbound.send(Outbound::chat(format!("@{} {}", message.login, reply)));
+                    let formatted = if reply.starts_with('@') {
+                        reply
+                    } else {
+                        format!("@{} {}", message.login, reply)
+                    };
+                    let _ = outbound.send(Outbound::chat(formatted));
                 }
             }
         }

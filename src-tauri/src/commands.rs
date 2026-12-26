@@ -446,3 +446,57 @@ pub async fn regenerate_control_token(
         .await
         .map_err(|error| error.to_string())
 }
+
+#[tauri::command]
+pub async fn set_retrospective_overlay(
+    visible: bool,
+    kind: String,
+    year: i32,
+    month: Option<u32>,
+    context: State<'_, Arc<AppContext>>,
+) -> Result<crate::models::AppState, String> {
+    Ok(context
+        .set_retrospective_overlay(visible, &kind, year, month)
+        .await)
+}
+
+#[tauri::command]
+pub async fn fetch_artwork_data_url(
+    url: String,
+    context: State<'_, Arc<AppContext>>,
+) -> Result<Option<String>, String> {
+    use base64::Engine;
+
+    let parsed = match reqwest::Url::parse(url.trim()) {
+        Ok(u) => u,
+        Err(_) => return Ok(None),
+    };
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    if parsed.scheme() != "https" || !(host == "mzstatic.com" || host.ends_with(".mzstatic.com")) {
+        return Ok(None);
+    }
+
+    let resp = match context.http.get(parsed).send().await {
+        Ok(r) if r.status().is_success() => r,
+        _ => return Ok(None),
+    };
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("image/jpeg")
+        .split(';')
+        .next()
+        .unwrap_or("image/jpeg")
+        .trim()
+        .to_string();
+    if !content_type.starts_with("image/") {
+        return Ok(None);
+    }
+    let bytes = match resp.bytes().await {
+        Ok(b) if !b.is_empty() && b.len() <= 2 * 1024 * 1024 => b,
+        _ => return Ok(None),
+    };
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(Some(format!("data:{content_type};base64,{b64}")))
+}

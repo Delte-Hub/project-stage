@@ -109,6 +109,15 @@ pub struct TrackMatch {
     pub is_cleaned: bool,
 }
 
+#[derive(Clone, Serialize, Deserialize, Debug, Default, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PendingRedemption {
+    pub broadcaster_id: String,
+    pub reward_id: String,
+    pub redemption_id: String,
+    pub user_login: String,
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct QueueItem {
@@ -122,6 +131,14 @@ pub struct QueueItem {
     pub explicit_restricted: bool,
     pub resolution: ResolutionStatus,
     pub track: Option<TrackMatch>,
+    /// Up to 3 best catalog candidates when a search was not confident,
+    /// shown in "Precisa de atenção" for one-click selection.
+    #[serde(default)]
+    pub suggestions: Vec<TrackMatch>,
+    /// Pending Channel Points redemption held while in "Precisa de atenção"
+    /// (fulfilled when streamer picks a version, refunded/canceled if removed).
+    #[serde(default)]
+    pub pending_redemption: Option<PendingRedemption>,
     pub handoff_state: QueueHandoffState,
     pub resolved_track_url: Option<String>,
     pub match_confidence: Option<f32>,
@@ -410,6 +427,9 @@ pub struct OverlayState {
     pub album: String,
     pub artwork_url: Option<String>,
     pub requested_by: Option<String>,
+    /// Twitch profile image URL of the requester (cached via Helix /users).
+    #[serde(default)]
+    pub requested_by_avatar: Option<String>,
     /// The request was a Channel Points redemption.
     pub requested_with_points: bool,
     pub source: String,
@@ -435,6 +455,9 @@ pub struct OverlayQueueItem {
     pub title: String,
     pub artist: String,
     pub requested_by: String,
+    /// Twitch profile image URL of the requester (cached via Helix /users).
+    #[serde(default)]
+    pub requested_by_avatar: Option<String>,
     pub source: String,
     pub tier: QueueTier,
 }
@@ -889,6 +912,15 @@ pub struct AppState {
     pub now_playing_request: Option<NowPlayingRequest>,
     pub listen: ListenStatus,
     pub history_count: usize,
+    #[serde(default)]
+    pub retrospective_overlay_visible: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RetrospectiveOverlayState {
+    pub visible: bool,
+    pub report: RetrospectiveReport,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]

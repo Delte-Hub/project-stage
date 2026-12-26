@@ -121,19 +121,92 @@ fn is_youtube_id(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
-/// Resolves a Spotify, YouTube, or YouTube Music link into a clean search query
-/// ("Title Artist") for Apple Music catalog lookup.
-pub async fn resolve_external_link_to_query(client: &Client, link: &ParsedLink) -> Option<String> {
+/// Resolved metadata from a Spotify, YouTube, or YouTube Music link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedExternalTrack {
+    pub title: String,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+}
+
+impl ResolvedExternalTrack {
+    /// Builds a search query ("Title - Artist" when artist is known, else "Title").
+    pub fn to_search_query(&self) -> String {
+        let title = self.title.trim();
+        let artist = self.artist.as_deref().unwrap_or("").trim();
+        if artist.is_empty() || title.to_lowercase().contains(&artist.to_lowercase()) {
+            title.to_string()
+        } else {
+            format!("{title} - {artist}")
+        }
+    }
+}
+
+/// Resolves a Spotify, YouTube, or YouTube Music link into structured metadata
+/// (title, artist, optional album) for Apple Music catalog lookup.
+pub async fn resolve_external_link(
+    client: &Client,
+    link: &ParsedLink,
+) -> Option<ResolvedExternalTrack> {
     match link.kind {
         LinkKind::AppleMusic => None,
-        LinkKind::Spotify => resolve_spotify_oembed(client, &link.canonical_url).await,
+        LinkKind::Spotify => resolve_spotify_track(client, &link.canonical_url).await,
         LinkKind::YouTube | LinkKind::YouTubeMusic => {
             resolve_youtube_oembed(client, &link.canonical_url).await
         }
     }
 }
 
-async fn resolve_spotify_oembed(client: &Client, canonical_url: &str) -> Option<String> {
+/// Resolves a Spotify, YouTube, or YouTube Music link into a clean search query
+/// ("Title - Artist") for Apple Music catalog lookup.
+pub async fn resolve_external_link_to_query(client: &Client, link: &ParsedLink) -> Option<String> {
+    resolve_external_link(client, link)
+        .await
+        .map(|track| track.to_search_query())
+}
+
+async fn resolve_spotify_track(client: &Client, canonical_url: &str) -> Option<ResolvedExternalTrack> {
+    let oembed = resolve_spotify_oembed(client, canonical_url).await;
+    let page = fetch_spotify_page_metadata(client, canonical_url).await;
+
+    let title = oembed
+        .as_ref()
+        .map(|(t, _)| t.clone())
+        .filter(|t| !t.is_empty())
+        .or_else(|| page.as_ref().and_then(|p| p.title.clone()))
+        .map(|t| clean_media_title(&t))?;
+
+    if title.is_empty() {
+        return None;
+    }
+
+    let artist = page
+        .as_ref()
+        .and_then(|p| p.artist.clone())
+        .filter(|a| !a.trim().is_empty())
+        .or_else(|| {
+            oembed
+                .as_ref()
+                .and_then(|(_, a)| a.clone())
+                .filter(|a| !a.trim().is_empty())
+        });
+
+    let album = page
+        .as_ref()
+        .and_then(|p| p.album.clone())
+        .filter(|a| !a.trim().is_empty());
+
+    Some(ResolvedExternalTrack {
+        title,
+        artist,
+        album,
+    })
+}
+
+async fn resolve_spotify_oembed(
+    client: &Client,
+    canonical_url: &str,
+) -> Option<(String, Option<String>)> {
     let mut endpoint = reqwest::Url::parse("https://open.spotify.com/oembed").ok()?;
     endpoint
         .query_pairs_mut()
@@ -147,20 +220,129 @@ async fn resolve_spotify_oembed(client: &Client, canonical_url: &str) -> Option<
     if title.is_empty() {
         return None;
     }
-    // Spotify oEmbed occasionally provides author_name; combine when distinct.
     let author = json
         .get("author_name")
         .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
-    if author.is_empty() || title.to_lowercase().contains(&author.to_lowercase()) {
-        Some(clean_media_title(title))
-    } else {
-        Some(clean_media_title(&format!("{title} {author}")))
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(str::to_string);
+    Some((clean_media_title(title), author))
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpotifyPageMetadata {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+}
+
+/// Fetches the canonical `https://open.spotify.com/track/{id}` page and parses
+/// its OpenGraph / music meta tags (`music:musician_description`, `og:description`,
+/// `og:title`). Only accepts canonical `open.spotify.com` HTTPS URLs.
+async fn fetch_spotify_page_metadata(
+    client: &Client,
+    canonical_url: &str,
+) -> Option<SpotifyPageMetadata> {
+    let url = reqwest::Url::parse(canonical_url).ok()?;
+    if url.scheme() != "https" || url.host_str() != Some("open.spotify.com") {
+        return None;
+    }
+    let resp = client
+        .get(url)
+        .header("Accept", "text/html,application/xhtml+xml")
+        .header("Accept-Language", "en-US,en;q=0.9,pt-BR;q=0.8")
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let html = resp.text().await.ok()?;
+    Some(parse_spotify_page_metadata(&html))
+}
+
+/// Parses `music:musician_description`, `og:description` ("Artist · Album · Song · Year"),
+/// and `og:title` from a Spotify track HTML page.
+pub fn parse_spotify_page_metadata(html: &str) -> SpotifyPageMetadata {
+    use scraper::{Html, Selector};
+
+    let doc = Html::parse_document(html);
+    let meta_sel = Selector::parse("meta[content]").expect("valid meta selector");
+
+    let mut og_title: Option<String> = None;
+    let mut musician: Option<String> = None;
+    let mut og_description: Option<String> = None;
+
+    for el in doc.select(&meta_sel) {
+        let Some(content) = el.value().attr("content").map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let key = el
+            .value()
+            .attr("name")
+            .or_else(|| el.value().attr("property"))
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        match key.as_str() {
+            "music:musician_description" if musician.is_none() => {
+                musician = Some(content.to_string());
+            }
+            "og:description" if og_description.is_none() => {
+                og_description = Some(content.to_string());
+            }
+            "og:title" if og_title.is_none() => {
+                og_title = Some(content.to_string());
+            }
+            _ => {}
+        }
+    }
+
+    // Parse og:description formatted as "Artist · Album · Song · Year"
+    // (or localized "Cantor · Álbum · Música · Ano").
+    let mut desc_artist: Option<String> = None;
+    let mut desc_album: Option<String> = None;
+    if let Some(desc) = og_description.as_deref() {
+        let parts: Vec<&str> = desc
+            .split('·')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .collect();
+        if parts.len() >= 2 {
+            let p0 = parts[0];
+            let p1 = parts[1];
+            if !is_spotify_kind_token(p0) {
+                desc_artist = Some(p0.to_string());
+            }
+            if !is_spotify_kind_token(p1) && !is_year_token(p1) {
+                desc_album = Some(p1.to_string());
+            }
+        }
+    }
+
+    SpotifyPageMetadata {
+        title: og_title,
+        artist: musician.or(desc_artist),
+        album: desc_album,
     }
 }
 
-async fn resolve_youtube_oembed(client: &Client, canonical_url: &str) -> Option<String> {
+fn is_spotify_kind_token(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "song" | "música" | "musica" | "single" | "ep" | "track" | "album" | "álbum" | "podcast"
+    )
+}
+
+fn is_year_token(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.len() == 4 && trimmed.chars().all(|c| c.is_ascii_digit())
+}
+
+async fn resolve_youtube_oembed(
+    client: &Client,
+    canonical_url: &str,
+) -> Option<ResolvedExternalTrack> {
     let mut endpoint = reqwest::Url::parse("https://www.youtube.com/oembed").ok()?;
     endpoint
         .query_pairs_mut()
@@ -190,11 +372,17 @@ async fn resolve_youtube_oembed(client: &Client, canonical_url: &str) -> Option<
             .to_lowercase()
             .contains(&cleaned_author.to_lowercase());
 
-    if cleaned_author.is_empty() || title_has_separator || title_has_author {
-        Some(cleaned_title)
+    let artist = if cleaned_author.is_empty() || title_has_separator || title_has_author {
+        None
     } else {
-        Some(format!("{cleaned_title} {cleaned_author}"))
-    }
+        Some(cleaned_author)
+    };
+
+    Some(ResolvedExternalTrack {
+        title: cleaned_title,
+        artist,
+        album: None,
+    })
 }
 
 pub fn clean_youtube_author(author: &str) -> String {
@@ -334,5 +522,36 @@ mod tests {
             "Song Name (feat. Guest)"
         );
         assert_eq!(clean_youtube_author("ILLIT - Topic"), "ILLIT");
+    }
+
+    #[test]
+    fn parses_spotify_page_musician_and_album_for_common_song_titles() {
+        let html = r#"<!doctype html>
+        <html><head>
+          <meta property="og:title" content="Stay" />
+          <meta name="music:musician_description" content="Rihanna" />
+          <meta property="og:description" content="Rihanna · Unapologetic (Deluxe) · Song · 2012" />
+        </head><body></body></html>"#;
+
+        let meta = parse_spotify_page_metadata(html);
+        assert_eq!(meta.title.as_deref(), Some("Stay"));
+        assert_eq!(meta.artist.as_deref(), Some("Rihanna"));
+        assert_eq!(meta.album.as_deref(), Some("Unapologetic (Deluxe)"));
+
+        let resolved = ResolvedExternalTrack {
+            title: meta.title.unwrap(),
+            artist: meta.artist,
+            album: meta.album,
+        };
+        assert_eq!(resolved.to_search_query(), "Stay - Rihanna");
+
+        // Fallback when music:musician_description is absent: uses og:description artist + album.
+        let html_pt = r#"<html><head>
+          <meta property="og:title" content="Tempo Perdido" />
+          <meta property="og:description" content="Legião Urbana · Dois · Música · 1986" />
+        </head></html>"#;
+        let meta_pt = parse_spotify_page_metadata(html_pt);
+        assert_eq!(meta_pt.artist.as_deref(), Some("Legião Urbana"));
+        assert_eq!(meta_pt.album.as_deref(), Some("Dois"));
     }
 }

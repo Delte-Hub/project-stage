@@ -561,6 +561,31 @@
       row.appendChild(info)
       row.appendChild(actions)
       attentionList.appendChild(row)
+
+      const suggestions = Array.isArray(item.suggestions) ? item.suggestions.slice(0, 3) : []
+      suggestions.forEach((opt) => {
+        const sRow = document.createElement('div')
+        sRow.className = 'row'
+        sRow.style.marginLeft = '12px'
+        sRow.style.borderColor = 'rgba(143,240,255,0.28)'
+        const sInfo = document.createElement('div')
+        sInfo.className = 'row-info'
+        const st = document.createElement('div')
+        st.className = 'row-title'
+        st.textContent = opt.title
+        const sm = document.createElement('div')
+        sm.className = 'row-meta'
+        sm.textContent = opt.artistName + (opt.albumName ? ' · ' + opt.albumName : '')
+        sInfo.appendChild(st)
+        sInfo.appendChild(sm)
+        const sBtn = document.createElement('button')
+        sBtn.className = 'primary small'
+        sBtn.textContent = 'Escolher'
+        sBtn.addEventListener('click', () => sendAction('approveAttention', { id: item.id, track: opt }))
+        sRow.appendChild(sInfo)
+        sRow.appendChild(sBtn)
+        attentionList.appendChild(sRow)
+      })
     })
 
     // Queue

@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
-import { APP_NAME, STREAMER_NAME } from '../branding'
+import { STREAMER_NAME } from '../branding'
 import { cx, originLabel } from '../format'
-import { getHistory, getRanking, getRetrospective } from '../tauri'
+import {
+  getHistory,
+  getRanking,
+  getRetrospective,
+  setRetrospectiveOverlay,
+} from '../tauri'
 import type {
   AppState,
   HistoryEntry,
@@ -11,257 +16,9 @@ import type {
 } from '../types'
 import s from '../ui.module.css'
 import type { AppStore } from '../useAppStore'
+import { formatRetroTitle, MONTHS_PT as MONTHS, renderCrystalCardPng } from './retroCard'
 
 type SubTab = 'retro' | 'ranking' | 'history'
-
-const MONTHS = [
-  'Janeiro',
-  'Fevereiro',
-  'Março',
-  'Abril',
-  'Maio',
-  'Junho',
-  'Julho',
-  'Agosto',
-  'Setembro',
-  'Outubro',
-  'Novembro',
-  'Dezembro',
-]
-
-async function renderCrystalCardPng(report: RetrospectiveReport): Promise<string> {
-  if (document.fonts && document.fonts.ready) {
-    await document.fonts.ready
-  }
-  const width = 1080
-  const height = 1350
-  const canvas = document.createElement('canvas')
-  canvas.width = width
-  canvas.height = height
-  const ctx = canvas.getContext('2d')
-  if (!ctx) {
-    throw new Error('Canvas indisponível.')
-  }
-
-  // Midnight-blue gradient background (#121628 -> #0b0f1d)
-  const bg = ctx.createLinearGradient(0, 0, width, height)
-  bg.addColorStop(0, '#121628')
-  bg.addColorStop(0.55, '#0e1222')
-  bg.addColorStop(1, '#0b0f1d')
-  ctx.fillStyle = bg
-  ctx.fillRect(0, 0, width, height)
-
-  // Subtle ambient crystal glows
-  const glow1 = ctx.createRadialGradient(900, 120, 10, 900, 120, 420)
-  glow1.addColorStop(0, 'rgba(143, 168, 255, 0.25)')
-  glow1.addColorStop(1, 'rgba(143, 168, 255, 0)')
-  ctx.fillStyle = glow1
-  ctx.fillRect(0, 0, width, height)
-
-  const glow2 = ctx.createRadialGradient(140, 1200, 10, 140, 1200, 460)
-  glow2.addColorStop(0, 'rgba(143, 240, 255, 0.16)')
-  glow2.addColorStop(1, 'rgba(143, 240, 255, 0)')
-  ctx.fillStyle = glow2
-  ctx.fillRect(0, 0, width, height)
-
-  // Outer iridescent border
-  const irid = ctx.createLinearGradient(44, 44, width - 44, height - 44)
-  irid.addColorStop(0, '#8ff0ff')
-  irid.addColorStop(0.35, '#8fa8ff')
-  irid.addColorStop(0.68, '#c9beff')
-  irid.addColorStop(1, '#ffc2ec')
-
-  drawRoundedRect(ctx, 44, 44, width - 88, height - 88, 34)
-  ctx.fillStyle = 'rgba(18, 22, 40, 0.84)'
-  ctx.fill()
-  ctx.lineWidth = 3
-  ctx.strokeStyle = irid
-  ctx.stroke()
-
-  // 4-point star top right
-  drawStar(ctx, width - 115, 118, 24, '#ffffff', '#8ff0ff')
-  drawStar(ctx, width - 165, 162, 11, '#ffc2ec', '#c9beff')
-
-  // Header
-  ctx.font = '700 22px Montserrat, sans-serif'
-  ctx.fillStyle = '#8ff0ff'
-  ctx.fillText(`RETROSPECTIVA ${report.kind === 'monthly' ? 'MENSAL' : 'ANUAL'} · ${STREAMER_NAME.toUpperCase()}`, 92, 120)
-
-  ctx.font = '800 54px Montserrat, sans-serif'
-  const titleGrad = ctx.createLinearGradient(92, 150, 760, 200)
-  titleGrad.addColorStop(0, '#dffaff')
-  titleGrad.addColorStop(0.5, '#f7f6ff')
-  titleGrad.addColorStop(1, '#ffc2ec')
-  ctx.fillStyle = titleGrad
-  ctx.fillText(report.periodLabel, 92, 186)
-
-  ctx.font = '500 22px Montserrat, sans-serif'
-  ctx.fillStyle = '#c3c8f2'
-  ctx.fillText(
-    `${report.totalRequests} pedidos · ${report.uniqueRequesters} viewers · ${report.uniqueTracks} músicas`,
-    92,
-    228,
-  )
-
-  // Divider
-  ctx.fillStyle = irid
-  ctx.fillRect(92, 258, width - 184, 2)
-
-  // Origin breakdown pills (Chat, Pontos do canal, PixGG, Bits)
-  const origins = [
-    { label: 'Chat', value: report.origins.chat, color: '#8ff0ff' },
-    { label: 'Pontos do canal', value: report.origins.channelPoints, color: '#c9beff' },
-    { label: 'PixGG', value: report.origins.pixgg, color: '#ffc2ec' },
-    { label: 'Bits', value: report.origins.bits, color: '#8fa8ff' },
-  ]
-  const cardW = (width - 184 - 36) / 4
-  origins.forEach((orig, idx) => {
-    const x = 92 + idx * (cardW + 12)
-    drawRoundedRect(ctx, x, 286, cardW, 108, 18)
-    ctx.fillStyle = 'rgba(11, 15, 29, 0.72)'
-    ctx.fill()
-    ctx.lineWidth = 1.5
-    ctx.strokeStyle = 'rgba(201, 190, 255, 0.32)'
-    ctx.stroke()
-
-    ctx.font = '800 38px Montserrat, sans-serif'
-    ctx.fillStyle = orig.color
-    ctx.fillText(String(orig.value), x + 20, 344)
-
-    ctx.font = '600 16px Montserrat, sans-serif'
-    ctx.fillStyle = '#c3c8f2'
-    ctx.fillText(orig.label, x + 20, 376)
-  })
-
-  // Top Músicas
-  let y = 452
-  y = drawRankingSection(
-    ctx,
-    'TOP MÚSICAS',
-    report.topTracks.map((t) => ({ primary: t.label, secondary: t.secondary, count: t.count })),
-    92,
-    y,
-    width - 184,
-  )
-
-  // Top Artistas + Top Viewers side by side
-  const colW = (width - 184 - 24) / 2
-  drawRankingSection(
-    ctx,
-    'TOP ARTISTAS',
-    report.topArtists.map((a) => ({ primary: a.label, secondary: '', count: a.count })),
-    92,
-    y + 24,
-    colW,
-  )
-  drawRankingSection(
-    ctx,
-    'QUEM MAIS PEDIU',
-    report.topRequesters.map((r) => ({ primary: `@${r.label}`, secondary: '', count: r.count })),
-    92 + colW + 24,
-    y + 24,
-    colW,
-  )
-
-  // Footer
-  ctx.font = '600 18px Montserrat, sans-serif'
-  ctx.fillStyle = '#959cc9'
-  ctx.fillText(`${STREAMER_NAME} · ${APP_NAME}`, 92, height - 80)
-
-  return canvas.toDataURL('image/png')
-}
-
-function drawRoundedRect(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number,
-) {
-  ctx.beginPath()
-  ctx.moveTo(x + r, y)
-  ctx.arcTo(x + w, y, x + w, y + h, r)
-  ctx.arcTo(x + w, y + h, x, y + h, r)
-  ctx.arcTo(x, y + h, x, y, r)
-  ctx.arcTo(x, y, x + w, y, r)
-  ctx.closePath()
-}
-
-function drawStar(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  radius: number,
-  colorA: string,
-  colorB: string,
-) {
-  const grad = ctx.createLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius)
-  grad.addColorStop(0, colorA)
-  grad.addColorStop(1, colorB)
-  ctx.fillStyle = grad
-  ctx.beginPath()
-  ctx.moveTo(cx, cy - radius)
-  ctx.quadraticCurveTo(cx + radius * 0.16, cy - radius * 0.16, cx + radius, cy)
-  ctx.quadraticCurveTo(cx + radius * 0.16, cy + radius * 0.16, cx, cy + radius)
-  ctx.quadraticCurveTo(cx - radius * 0.16, cy + radius * 0.16, cx - radius, cy)
-  ctx.quadraticCurveTo(cx - radius * 0.16, cy - radius * 0.16, cx, cy - radius)
-  ctx.closePath()
-  ctx.fill()
-}
-
-function drawRankingSection(
-  ctx: CanvasRenderingContext2D,
-  heading: string,
-  items: Array<{ primary: string; secondary: string; count: number }>,
-  x: number,
-  y: number,
-  w: number,
-) {
-  const boxH = 356
-  drawRoundedRect(ctx, x, y, w, boxH, 20)
-  ctx.fillStyle = 'rgba(11, 15, 29, 0.72)'
-  ctx.fill()
-  ctx.lineWidth = 1.5
-  ctx.strokeStyle = 'rgba(201, 190, 255, 0.28)'
-  ctx.stroke()
-
-  ctx.font = '700 18px Montserrat, sans-serif'
-  ctx.fillStyle = '#c9beff'
-  ctx.fillText(heading, x + 24, y + 40)
-
-  if (!items.length) {
-    ctx.font = '500 18px Montserrat, sans-serif'
-    ctx.fillStyle = '#959cc9'
-    ctx.fillText('Sem pedidos neste período.', x + 24, y + 92)
-    return y + boxH
-  }
-
-  items.slice(0, 5).forEach((item, idx) => {
-    const rowY = y + 88 + idx * 54
-    ctx.font = '800 22px Montserrat, sans-serif'
-    ctx.fillStyle = '#8ff0ff'
-    ctx.fillText(String(idx + 1), x + 24, rowY)
-
-    ctx.font = '700 20px Montserrat, sans-serif'
-    ctx.fillStyle = '#f7f6ff'
-    const maxChars = w > 500 ? 44 : 18
-    const text =
-      item.secondary && w > 500
-        ? `${item.primary} — ${item.secondary}`
-        : item.primary
-    const clipped = text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text
-    ctx.fillText(clipped, x + 60, rowY)
-
-    const countText = `${item.count}x`
-    ctx.font = '700 18px Montserrat, sans-serif'
-    ctx.fillStyle = '#c9beff'
-    const countW = ctx.measureText(countText).width
-    ctx.fillText(countText, x + w - 24 - countW, rowY)
-  })
-
-  return y + boxH
-}
 
 export function HistoryView({ store, state }: { store: AppStore; state: AppState }) {
   const now = new Date()
@@ -333,6 +90,41 @@ export function HistoryView({ store, state }: { store: AppStore; state: AppState
       store.setNotice(error instanceof Error ? error.message : 'Falha ao gerar Card PNG.')
     } finally {
       setExporting(false)
+    }
+  }
+
+  const [liveBusy, setLiveBusy] = useState(false)
+  const retroUrl = `http://127.0.0.1:${state.settings.overlay.port}/retrospectiva`
+
+  const toggleLiveRetro = async (visible: boolean) => {
+    setLiveBusy(true)
+    try {
+      await setRetrospectiveOverlay(
+        visible,
+        retroKind,
+        year,
+        retroKind === 'monthly' ? month : null,
+      )
+      store.setNotice(
+        visible
+          ? 'Retrospectiva exibida na live (OBS /retrospectiva).'
+          : 'Retrospectiva escondida da live.',
+      )
+    } catch (error) {
+      store.setNotice(
+        error instanceof Error ? error.message : 'Falha ao atualizar overlay de retrospectiva.',
+      )
+    } finally {
+      setLiveBusy(false)
+    }
+  }
+
+  const copyRetroUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(retroUrl)
+      store.setNotice(`URL copiada: ${retroUrl}`)
+    } catch {
+      store.setNotice(retroUrl)
     }
   }
 
@@ -417,14 +209,66 @@ export function HistoryView({ store, state }: { store: AppStore; state: AppState
                   disabled={exporting}
                   onClick={() => void exportCard()}
                 >
-                  {exporting ? 'Gerando PNG…' : 'Baixar Card PNG'}
+                  {exporting ? 'Gerando PNG…' : 'Exportar PNG'}
+                </button>
+                <button
+                  type="button"
+                  className={cx(
+                    s.btn,
+                    s.btnSmall,
+                    state.retrospectiveOverlayVisible && s.btnPrimary,
+                  )}
+                  disabled={liveBusy}
+                  onClick={() => void toggleLiveRetro(true)}
+                >
+                  Mostrar na live
+                </button>
+                <button
+                  type="button"
+                  className={cx(s.btn, s.btnSmall, s.btnGhost)}
+                  disabled={liveBusy || !state.retrospectiveOverlayVisible}
+                  onClick={() => void toggleLiveRetro(false)}
+                >
+                  Esconder
                 </button>
               </div>
             </div>
 
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '10px',
+                marginTop: '10px',
+                padding: '8px 12px',
+                borderRadius: '10px',
+                background: 'rgba(11, 15, 29, 0.55)',
+                border: '1px solid rgba(201, 190, 255, 0.22)',
+                fontSize: '12px',
+              }}
+            >
+              <span className={s.hint}>
+                OBS (Fonte Navegador): <code>{retroUrl}</code>
+                {state.retrospectiveOverlayVisible ? ' · Visível na live' : ' · Escondido'}
+              </span>
+              <button
+                type="button"
+                className={cx(s.btn, s.btnSmall, s.btnGhost)}
+                onClick={() => void copyRetroUrl()}
+              >
+                Copiar URL
+              </button>
+            </div>
+
             <h2 className={s.retroTitle}>
-              {report.periodLabel} · {STREAMER_NAME}
+              {formatRetroTitle(report)} · {STREAMER_NAME}
             </h2>
+            {!report.totalRequests || !report.topTracks.length ? (
+              <p className={s.hint} style={{ margin: '8px 0 14px', fontSize: '14px' }}>
+                Ainda sem músicas neste mês
+              </p>
+            ) : null}
             <div className={s.statGrid}>
               <div className={s.statCard}>
                 <strong>{report.totalRequests}</strong>

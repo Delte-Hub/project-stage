@@ -566,6 +566,8 @@ impl LegacyQueueItem {
                 QueueHandoffState::ManualReview
             },
             track,
+            suggestions: Vec::new(),
+            pending_redemption: None,
             handoff_note: None,
             handoff_updated_at: None,
             dispatched_at: None,

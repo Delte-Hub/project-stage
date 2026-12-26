@@ -24,6 +24,7 @@ use crate::{app::AppContext, models::LogLevel};
 
 const OVERLAY_HTML: &str = include_str!("../scripts/overlay.html");
 const DOCK_HTML: &str = include_str!("../scripts/dock.html");
+const RETROSPECTIVA_HTML: &str = include_str!("../scripts/retrospectiva.html");
 
 const FONT_MONTSERRAT_500_LATIN: &[u8] =
     include_bytes!("../../assets/fonts/montserrat-500-latin.woff2");
@@ -166,6 +167,26 @@ async fn handle_connection(
             "/state" | "/state.json" => {
                 let state = context.overlay_state().await;
                 let body = serde_json::to_vec(&state)?;
+                return write_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json; charset=utf-8",
+                    &body,
+                )
+                .await;
+            }
+            "/retrospectiva" | "/retrospectiva/" => {
+                return write_response(
+                    &mut stream,
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    RETROSPECTIVA_HTML.as_bytes(),
+                )
+                .await;
+            }
+            "/retrospectiva.json" => {
+                let retro = context.retrospective_overlay_state().await;
+                let body = serde_json::to_vec(&retro)?;
                 return write_response(
                     &mut stream,
                     "200 OK",

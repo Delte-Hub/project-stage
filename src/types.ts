@@ -37,6 +37,13 @@ export type QueueItem = {
   explicitRestricted?: boolean
   resolution: ResolutionStatus
   track: TrackMatch | null
+  suggestions?: TrackMatch[]
+  pendingRedemption?: {
+    broadcasterId: string
+    rewardId: string
+    redemptionId: string
+    userLogin: string
+  } | null
   handoffState: QueueHandoffState
   resolvedTrackUrl: string | null
   matchConfidence: number | null
@@ -331,6 +338,7 @@ export type AppState = {
   nowPlayingRequest: NowPlayingRequest | null
   listen: ListenStatus
   historyCount: number
+  retrospectiveOverlayVisible?: boolean
 }
 
 export type ListenStatus = {

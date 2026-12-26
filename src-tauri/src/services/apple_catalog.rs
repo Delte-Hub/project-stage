@@ -14,6 +14,17 @@ use crate::{
 const ITUNES_SEARCH_BASE: &str = "https://itunes.apple.com/search";
 const ITUNES_LOOKUP_BASE: &str = "https://itunes.apple.com/lookup";
 
+#[derive(Debug, Clone)]
+pub enum CatalogSearchOutcome {
+    /// Confident catalog match (or direct Apple Music link lookup).
+    Confident(TrackMatch),
+    /// Search was not confident (`is_confident == false`): do not guess;
+    /// send to "Precisa de atenção" with up to 3 best options for one-click pick.
+    Uncertain(Vec<TrackMatch>),
+    /// No tracks found at all.
+    NotFound,
+}
+
 #[derive(Clone)]
 pub struct AppleCatalog {
     client: Client,
@@ -40,42 +51,87 @@ impl AppleCatalog {
         settings: &AppleMusicSettings,
         block_explicit: bool,
     ) -> Result<Option<TrackMatch>> {
+        match self
+            .resolve_request_with_policy(query, settings, block_explicit)
+            .await?
+        {
+            CatalogSearchOutcome::Confident(track) => Ok(Some(track)),
+            CatalogSearchOutcome::Uncertain(mut options) => Ok(options.drain(..).next()),
+            CatalogSearchOutcome::NotFound => Ok(None),
+        }
+    }
+
+    /// Resolves a viewer request into a confident match, up to 3 uncertain
+    /// candidates (when `is_confident` is false), or `NotFound`.
+    /// Direct Apple Music links always resolve directly to `Confident`.
+    pub async fn resolve_request_with_policy(
+        &self,
+        query: &str,
+        settings: &AppleMusicSettings,
+        block_explicit: bool,
+    ) -> Result<CatalogSearchOutcome> {
         let mut effective_query = query.trim().to_string();
+        let mut preferred_album: Option<String> = None;
 
         if let Some(link) = crate::services::link_resolver::parse_supported_link(&effective_query) {
             match link.kind {
                 crate::services::link_resolver::LinkKind::AppleMusic => {
-                    return self
-                        .lookup_track_by_id(&link.track_or_video_id, settings)
-                        .await;
+                    return Ok(
+                        match self
+                            .lookup_track_by_id(&link.track_or_video_id, settings)
+                            .await?
+                        {
+                            Some(track) => CatalogSearchOutcome::Confident(track),
+                            None => CatalogSearchOutcome::NotFound,
+                        },
+                    );
                 }
                 crate::services::link_resolver::LinkKind::Spotify
                 | crate::services::link_resolver::LinkKind::YouTube
                 | crate::services::link_resolver::LinkKind::YouTubeMusic => {
                     let Some(resolved) =
-                        crate::services::link_resolver::resolve_external_link_to_query(
-                            &self.client,
-                            &link,
-                        )
-                        .await
+                        crate::services::link_resolver::resolve_external_link(&self.client, &link)
+                            .await
                     else {
-                        return Ok(None);
+                        return Ok(CatalogSearchOutcome::NotFound);
                     };
-                    effective_query = resolved;
+                    effective_query = resolved.to_search_query();
+                    preferred_album = resolved.album;
                 }
             }
         } else if is_url(&effective_query) {
             let track_id = match extract_apple_music_track_id(&effective_query) {
                 Some(track_id) => track_id,
-                None => return Ok(None),
+                None => return Ok(CatalogSearchOutcome::NotFound),
             };
-            return self.lookup_track_by_id(&track_id, settings).await;
+            return Ok(
+                match self.lookup_track_by_id(&track_id, settings).await? {
+                    Some(track) => CatalogSearchOutcome::Confident(track),
+                    None => CatalogSearchOutcome::NotFound,
+                },
+            );
         }
 
         let results = self
-            .search_tracks_with_policy(&effective_query, settings, block_explicit)
+            .search_tracks_with_policy_and_album(
+                &effective_query,
+                settings,
+                block_explicit,
+                preferred_album.as_deref(),
+            )
             .await?;
-        Ok(results.into_iter().next())
+
+        if results.is_empty() {
+            return Ok(CatalogSearchOutcome::NotFound);
+        }
+
+        if is_confident(&effective_query, &results) {
+            Ok(CatalogSearchOutcome::Confident(results.into_iter().next().unwrap()))
+        } else {
+            Ok(CatalogSearchOutcome::Uncertain(top_distinct_suggestions(
+                results, 3,
+            )))
+        }
     }
 
     pub async fn lookup_track_by_id(
@@ -119,9 +175,20 @@ impl AppleCatalog {
         settings: &AppleMusicSettings,
         block_explicit: bool,
     ) -> Result<Vec<TrackMatch>> {
+        self.search_tracks_with_policy_and_album(query, settings, block_explicit, None)
+            .await
+    }
+
+    pub async fn search_tracks_with_policy_and_album(
+        &self,
+        query: &str,
+        settings: &AppleMusicSettings,
+        block_explicit: bool,
+        preferred_album: Option<&str>,
+    ) -> Result<Vec<TrackMatch>> {
         let search_term = clean_search_term(query);
         let mut matches = self
-            .fetch_itunes_tracks(query, &search_term, settings, block_explicit)
+            .fetch_itunes_tracks(query, &search_term, settings, block_explicit, preferred_album)
             .await?;
 
         // If "nome da musica - nome do cantor" returned 0 hits on iTunes, retry searching
@@ -129,12 +196,18 @@ impl AppleCatalog {
         if matches.is_empty() {
             if let Some((left, right)) = split_title_artist(query) {
                 let mut fallback = self
-                    .fetch_itunes_tracks(query, &left, settings, block_explicit)
+                    .fetch_itunes_tracks(query, &left, settings, block_explicit, preferred_album)
                     .await
                     .unwrap_or_default();
                 if fallback.is_empty() {
                     fallback = self
-                        .fetch_itunes_tracks(query, &right, settings, block_explicit)
+                        .fetch_itunes_tracks(
+                            query,
+                            &right,
+                            settings,
+                            block_explicit,
+                            preferred_album,
+                        )
                         .await
                         .unwrap_or_default();
                 }
@@ -184,6 +257,7 @@ impl AppleCatalog {
         search_term: &str,
         settings: &AppleMusicSettings,
         block_explicit: bool,
+        preferred_album: Option<&str>,
     ) -> Result<Vec<TrackMatch>> {
         let mut url = reqwest::Url::parse(ITUNES_SEARCH_BASE)?;
         url.query_pairs_mut()
@@ -218,7 +292,7 @@ impl AppleCatalog {
                 }
             })
             .filter_map(|song| {
-                let score = score_track(original_query, &song);
+                let score = score_track_with_album(original_query, &song, preferred_album);
                 song.into_track_match(&settings.storefront)
                     .map(|track| (track, score))
             })
@@ -553,9 +627,11 @@ fn title_covers_request(query: &str, track: &TrackMatch) -> bool {
         .all(|word| title_words.contains(word) || title_compact.contains(word))
 }
 
-/// False when the best pick looks wrong for the request: another candidate
-/// is by an artist the request names but the pick isn't, or the pick's
-/// title is missing words the request asked for.
+/// False when the best pick looks wrong for the request:
+/// - another candidate is by an artist the request names but the pick isn't;
+/// - the pick's title is missing words the request asked for (e.g. wrong artist);
+/// - the request named no artist at all and multiple distinct artists compete
+///   with a matching title (ambiguous common song name like "Stay").
 fn is_confident(query: &str, ranked: &[TrackMatch]) -> bool {
     let Some(best) = ranked.first() else {
         return false;
@@ -563,8 +639,43 @@ fn is_confident(query: &str, ranked: &[TrackMatch]) -> bool {
     let named = ranked
         .iter()
         .any(|track| artist_named_in(query, &track.artist_name));
+    if !named {
+        let best_artist = normalize_text(&best.artist_name);
+        let best_title = strip_featuring(&normalize_text(&best.title));
+        let competing_artist = ranked.iter().skip(1).any(|other| {
+            let other_artist = normalize_text(&other.artist_name);
+            let other_title = strip_featuring(&normalize_text(&other.title));
+            !other_artist.is_empty()
+                && other_artist != best_artist
+                && (other_title == best_title || title_covers_request(query, other))
+        });
+        if competing_artist {
+            return false;
+        }
+    }
     let right_artist = !named || artist_named_in(query, &best.artist_name);
     right_artist && title_covers_request(query, best)
+}
+
+/// Returns up to `limit` distinct candidate tracks (deduplicated by normalized
+/// title + artist) to show in "Precisa de atenção".
+fn top_distinct_suggestions(tracks: Vec<TrackMatch>, limit: usize) -> Vec<TrackMatch> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(limit);
+    for track in tracks {
+        let key = format!(
+            "{}|{}",
+            strip_featuring(&normalize_text(&track.title)),
+            normalize_text(&track.artist_name)
+        );
+        if seen.insert(key) {
+            out.push(track);
+            if out.len() >= limit {
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// The site search result to use instead of the search API's best pick:
@@ -577,7 +688,12 @@ fn pick_web_result(query: &str, best: &TrackMatch, web: Vec<TrackMatch>) -> Opti
         .filter(|top| top.id != best.id && score_web_track(query, top) > best_score)
 }
 
+#[cfg(test)]
 fn score_track(query: &str, song: &ItunesSong) -> i32 {
+    score_track_with_album(query, song, None)
+}
+
+fn score_track_with_album(query: &str, song: &ItunesSong, preferred_album: Option<&str>) -> i32 {
     let query_normalized = strip_featuring(&normalize_text(query));
     let title = strip_featuring(&normalize_text(
         song.track_name.as_deref().unwrap_or_default(),
@@ -706,6 +822,20 @@ fn score_track(query: &str, song: &ItunesSong) -> i32 {
             score += 320;
         } else if title_matches_right && artist_matches_left {
             score += 260;
+        }
+    }
+
+    // Album preference bonus (e.g. from Spotify og:description "Artist · Album · Song · Year").
+    if let Some(target_album) = preferred_album.map(normalize_text).filter(|a| !a.is_empty()) {
+        if !album.is_empty() {
+            if album == target_album {
+                score += 220;
+            } else if album.contains(&target_album)
+                || target_album.contains(&album)
+                || token_overlap(&album, &target_album) >= 0.6
+            {
+                score += 120;
+            }
         }
     }
 
@@ -1109,5 +1239,40 @@ mod tests {
         let wrong_singer = itunes("Evidências", "Outro Cantor", "Covers");
         let query = "Evidências - Chitãozinho & Xororó";
         assert!(score_track(query, &right_singer) > score_track(query, &wrong_singer) + 300);
+    }
+
+    #[test]
+    fn uncertain_sr_without_artist_or_with_wrong_artist_is_not_confident_and_yields_top_3() {
+        // 1) Common song title without artist: multiple distinct artists compete -> NOT confident.
+        let stay_candidates = vec![
+            matched("1", "Stay", "The Kid LAROI & Justin Bieber"),
+            matched("2", "Stay", "Rihanna"),
+            matched("3", "Stay", "Zedd & Alessia Cara"),
+            matched("4", "Stay", "Post Malone"),
+        ];
+        assert!(!is_confident("Stay", &stay_candidates));
+        let top3 = top_distinct_suggestions(stay_candidates, 3);
+        assert_eq!(top3.len(), 3);
+        assert_eq!(top3[0].artist_name, "The Kid LAROI & Justin Bieber");
+        assert_eq!(top3[1].artist_name, "Rihanna");
+        assert_eq!(top3[2].artist_name, "Zedd & Alessia Cara");
+
+        // 2) Wrong artist: NOT confident.
+        let wrong_artist_ranked = vec![
+            matched("10", "Evidências", "Chitãozinho & Xororó"),
+            matched("11", "Evidências", "Daniel"),
+        ];
+        assert!(!is_confident("Evidências - Anitta", &wrong_artist_ranked));
+        assert!(!is_confident("Blinding Lights - Drake", &[matched("12", "Blinding Lights", "The Weeknd")]));
+    }
+
+    #[test]
+    fn spotify_album_preference_picks_track_from_matching_album() {
+        let deluxe = itunes("Stay", "Rihanna", "Unapologetic (Deluxe)");
+        let single_edit = itunes("Stay", "Rihanna", "Hits Compilation 2013");
+        let query = "Stay - Rihanna";
+        let score_deluxe = score_track_with_album(query, &deluxe, Some("Unapologetic (Deluxe)"));
+        let score_comp = score_track_with_album(query, &single_edit, Some("Unapologetic (Deluxe)"));
+        assert!(score_deluxe > score_comp + 150);
     }
 }

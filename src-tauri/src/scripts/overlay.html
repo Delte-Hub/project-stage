@@ -414,10 +414,28 @@
   }
 
   .next-who {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     color: var(--c-lavanda);
     font-weight: 600;
     font-size: 12px;
     white-space: nowrap;
+  }
+
+  .requester-avatar {
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 1px solid rgba(143, 240, 255, 0.55);
+    flex-shrink: 0;
+    background: rgba(11, 15, 29, 0.8);
+  }
+
+  .requester-avatar-sm {
+    width: 15px;
+    height: 15px;
   }
 
   .next-empty {
@@ -549,8 +567,22 @@
       titleEl.textContent = state.title
       artistEl.textContent = state.artist || ''
       if (state.requestedBy) {
-        whoEl.textContent = '· pedido por @' + state.requestedBy
-        whoEl.style.display = ''
+        while (whoEl.firstChild) whoEl.removeChild(whoEl.firstChild)
+        const prefix = document.createTextNode('· ')
+        whoEl.appendChild(prefix)
+        if (isSafeArtworkUrl(state.requestedByAvatar)) {
+          const av = document.createElement('img')
+          av.className = 'requester-avatar'
+          av.src = state.requestedByAvatar
+          av.alt = ''
+          av.onerror = () => { av.style.display = 'none' }
+          whoEl.appendChild(av)
+        }
+        const nameText = document.createTextNode('pedido por @' + state.requestedBy)
+        whoEl.appendChild(nameText)
+        whoEl.style.display = 'inline-flex'
+        whoEl.style.alignItems = 'center'
+        whoEl.style.gap = '4px'
       } else {
         whoEl.style.display = 'none'
       }
@@ -614,7 +646,17 @@
 
         const whoSpan = document.createElement('span')
         whoSpan.className = 'next-who'
-        whoSpan.textContent = item.requestedBy ? '@' + item.requestedBy : ''
+        if (item.requestedBy) {
+          if (isSafeArtworkUrl(item.requestedByAvatar)) {
+            const av = document.createElement('img')
+            av.className = 'requester-avatar requester-avatar-sm'
+            av.src = item.requestedByAvatar
+            av.alt = ''
+            av.onerror = () => { av.style.display = 'none' }
+            whoSpan.appendChild(av)
+          }
+          whoSpan.appendChild(document.createTextNode('@' + item.requestedBy))
+        }
 
         li.appendChild(num)
         li.appendChild(trackSpan)

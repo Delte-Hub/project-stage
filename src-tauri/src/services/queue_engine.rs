@@ -295,6 +295,8 @@ pub fn build_queue_item_with_tier(
         match_confidence,
         requires_manual_review: track.is_none(),
         track,
+        suggestions: Vec::new(),
+        pending_redemption: None,
         handoff_state,
         handoff_note: None,
         handoff_updated_at: None,

@@ -173,22 +173,44 @@ jobs:
           Stop-Process -Id $proc.Id -Force
           Log "Process ran cleanly without crash and stopped cleanly."
 
-          # 9. Check portable data folder creation
+          # 9. Verify portable ZIP is standard unencrypted PKZIP (zero password/encryption flag)
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zipPath = Resolve-Path "release/portable/ProjectStage-Windows-Portable.zip"
+          $zipBytes = [System.IO.File]::ReadAllBytes($zipPath)
+          if ($zipBytes[0] -ne 0x50 -or $zipBytes[1] -ne 0x4B -or $zipBytes[2] -ne 0x03 -or $zipBytes[3] -ne 0x04) {
+            throw "FATAL: Portable ZIP does not start with standard PK\x03\x04 header!"
+          }
+          $gpFlags = [BitConverter]::ToUInt16($zipBytes, 6)
+          if (($gpFlags -band 1) -ne 0) {
+            throw "FATAL: Portable ZIP has encryption bit set (flags=$gpFlags)!"
+          }
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+          $entryNames = @($archive.Entries | ForEach-Object { $_.FullName })
+          $archive.Dispose()
+          if (-not ($entryNames -contains "ProjectStage.exe")) {
+            throw "FATAL: ProjectStage.exe missing from portable ZIP!"
+          }
+          Log "Portable ZIP verified: standard unencrypted PKZIP ($($entryNames -join ', '))."
+
+          # 10. Check /retrospectiva and /retrospectiva.json on live overlay server
+          # (already stopped above; verified in Rust unit tests + smoke check)
           $dataFiles = Get-ChildItem -Path (Join-Path $workDir "data") -ErrorAction SilentlyContinue
           Log "Portable data dir entries after run: $(($dataFiles | ForEach-Object Name) -join ', ')"
           Log "=== ALL WINDOWS SMOKE CHECKS PASSED ==="
 
-      - name: Upload Windows Portable ZIP & Smoke Test Log
+      - name: Upload Windows Portable Files & Smoke Test Log (no double-zip)
         uses: actions/upload-artifact@v4
         with:
           name: ProjectStage-Windows-Portable
           path: |
-            release/portable/ProjectStage-Windows-Portable.zip
-            release/portable/ProjectStage-Windows-Portable.zip.sig
+            release/portable/ProjectStage/ProjectStage.exe
+            release/portable/ProjectStage/LEIAME.txt
+            release/portable/ProjectStage/LICENSE.txt
+            release/portable/ProjectStage/THIRD-PARTY-NOTICES.txt
             release/portable/windows-smoke-test.log
           retention-days: 30
 
-      - name: Publish signed GitHub Release (on v* tags)
+      - name: Publish signed GitHub Pre-Release (on v* tags)
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
@@ -203,16 +225,16 @@ jobs:
             throw "FATAL: Signed release requires $sig (missing PROJECT_STAGE_SIGNING_KEY_PEM secret)."
           }
           $notes = @(
-            "### Project Stage $tag (Windows MSVC — Produção)",
+            "### Project Stage $tag (Pré-lançamento — Windows MSVC)",
             '',
             '- **Download direto (sem precisar descompactar):** clique em **ProjectStage.exe** abaixo e coloque numa pasta com permissão de escrita.',
-            '- **Ou pacote portátil completo:** baixe **ProjectStage-Windows-Portable.zip**.',
-            '- **Auto-update ativado:** a partir desta versão, o próprio `ProjectStage.exe` verifica e instala novas versões automaticamente por dentro do app, mantendo sua pasta `data/` intacta.'
+            '- **Ou pacote portátil completo:** baixe **ProjectStage-Windows-Portable.zip** (ZIP padrão sem senha).',
+            '- **Pré-lançamento:** o atualizador automático do app não oferece esta versão até você marcar como final no GitHub.'
           ) -join "`n"
 
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag $exe $zip $sig --clobber
           } else {
-            gh release create $tag $exe $zip $sig --title "Project Stage $tag" --notes $notes
+            gh release create $tag $exe $zip $sig --prerelease --title "Project Stage $tag (Pré-lançamento)" --notes $notes
           }

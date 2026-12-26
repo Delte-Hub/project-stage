@@ -609,6 +609,19 @@ export function useAppStore() {
     }
   }
 
+  const approveSuggestion = async (requestId: string, track: TrackMatch) => {
+    const nextState = await runAction('approve-request', () =>
+      approveRequest({ requestId, track }),
+    )
+    if (nextState) {
+      adoptState(nextState)
+      if (reviewId === requestId) {
+        closeReview()
+      }
+      setNotice(`Faixa selecionada: "${track.title}".`)
+    }
+  }
+
   const dispatchFeaturedRequest = async () => {
     const nextState = await runAction('dispatch-next', dispatchNextRequest)
     if (nextState) {
@@ -811,6 +824,7 @@ export function useAppStore() {
     reviewRequestById,
     closeReview,
     approveReviewedRequest,
+    approveSuggestion,
     dispatchFeaturedRequest,
     sendToReview,
     playerControl,

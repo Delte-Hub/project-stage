@@ -1,0 +1,587 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Project Stage — Retrospectiva OBS</title>
+<style>
+  @font-face {
+    font-family: 'Montserrat';
+    font-style: normal;
+    font-weight: 500;
+    font-display: swap;
+    src: url('/fonts/montserrat-500-latin-ext.woff2') format('woff2');
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF;
+  }
+  @font-face {
+    font-family: 'Montserrat';
+    font-style: normal;
+    font-weight: 500;
+    font-display: swap;
+    src: url('/fonts/montserrat-500-latin.woff2') format('woff2');
+  }
+  @font-face {
+    font-family: 'Montserrat';
+    font-style: normal;
+    font-weight: 600;
+    font-display: swap;
+    src: url('/fonts/montserrat-600-latin-ext.woff2') format('woff2');
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF;
+  }
+  @font-face {
+    font-family: 'Montserrat';
+    font-style: normal;
+    font-weight: 600;
+    font-display: swap;
+    src: url('/fonts/montserrat-600-latin.woff2') format('woff2');
+  }
+  @font-face {
+    font-family: 'Montserrat';
+    font-style: normal;
+    font-weight: 700;
+    font-display: swap;
+    src: url('/fonts/montserrat-700-latin-ext.woff2') format('woff2');
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF;
+  }
+  @font-face {
+    font-family: 'Montserrat';
+    font-style: normal;
+    font-weight: 700;
+    font-display: swap;
+    src: url('/fonts/montserrat-700-latin.woff2') format('woff2');
+  }
+  @font-face {
+    font-family: 'Montserrat';
+    font-style: normal;
+    font-weight: 800;
+    font-display: swap;
+    src: url('/fonts/montserrat-800-latin-ext.woff2') format('woff2');
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF;
+  }
+  @font-face {
+    font-family: 'Montserrat';
+    font-style: normal;
+    font-weight: 800;
+    font-display: swap;
+    src: url('/fonts/montserrat-800-latin.woff2') format('woff2');
+  }
+
+  :root {
+    --lavanda: #c9beff;
+    --aqua: #8ff0ff;
+    --peri: #8fa8ff;
+    --rosa: #ffc2ec;
+    --branco: #f7f6ff;
+    --suave: #c3c8f2;
+  }
+
+  * {
+    box-sizing: border-box;
+    font-family: 'Montserrat', system-ui, -apple-system, sans-serif;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: transparent;
+    color: var(--branco);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .stage {
+    width: 100%;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: transparent;
+  }
+
+  .wrapped-card {
+    position: relative;
+    width: min(760px, 100%);
+    border-radius: 26px;
+    padding: 28px 30px 24px;
+    background:
+      radial-gradient(120% 90% at 92% 4%, rgba(143, 168, 255, 0.28), transparent 55%),
+      radial-gradient(100% 100% at 6% 96%, rgba(143, 240, 255, 0.18), transparent 58%),
+      linear-gradient(160deg, rgba(18, 22, 40, 0.94), rgba(11, 15, 29, 0.96));
+    box-shadow: 0 24px 64px rgba(5, 8, 18, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    opacity: 0;
+    transform: translateY(28px) scale(0.96);
+    pointer-events: none;
+    transition: opacity 420ms cubic-bezier(0.22, 1, 0.36, 1),
+                transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .wrapped-card.is-visible {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+  }
+
+  .wrapped-card::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 26px;
+    padding: 2px;
+    background: linear-gradient(135deg, #8ff0ff, #8fa8ff 36%, #c9beff 68%, #ffc2ec);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+
+  .header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid rgba(201, 190, 255, 0.24);
+  }
+
+  .eyebrow {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--aqua);
+    margin-bottom: 6px;
+  }
+
+  .title {
+    margin: 0;
+    font-size: 32px;
+    font-weight: 800;
+    line-height: 1.12;
+    background: linear-gradient(90deg, #dffaff 0%, #f7f6ff 52%, #ffc2ec 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .subtitle {
+    margin-top: 6px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--suave);
+  }
+
+  .brand-pill {
+    flex-shrink: 0;
+    padding: 7px 14px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--branco);
+    background: rgba(143, 240, 255, 0.12);
+    border: 1px solid rgba(143, 240, 255, 0.45);
+  }
+
+  .empty-state {
+    padding: 72px 24px;
+    text-align: center;
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--lavanda);
+  }
+
+  .hero {
+    margin-top: 18px;
+    padding: 18px;
+    border-radius: 18px;
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    background:
+      radial-gradient(90% 130% at 100% 0%, rgba(255, 194, 236, 0.14), transparent 60%),
+      rgba(11, 15, 29, 0.78);
+    border: 1px solid rgba(143, 240, 255, 0.34);
+  }
+
+  .hero-art {
+    width: 112px;
+    height: 112px;
+    border-radius: 14px;
+    object-fit: cover;
+    flex-shrink: 0;
+    border: 2px solid rgba(143, 240, 255, 0.65);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  }
+
+  .hero-art-fallback {
+    width: 112px;
+    height: 112px;
+    border-radius: 14px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 36px;
+    font-weight: 800;
+    color: var(--aqua);
+    background: linear-gradient(135deg, rgba(143, 168, 255, 0.28), rgba(255, 194, 236, 0.2));
+    border: 2px solid rgba(143, 240, 255, 0.55);
+  }
+
+  .hero-info {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .hero-kicker {
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--rosa);
+    margin-bottom: 6px;
+  }
+
+  .hero-title {
+    font-size: 24px;
+    font-weight: 800;
+    color: var(--branco);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .hero-artist {
+    margin-top: 4px;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--suave);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .hero-count {
+    margin-top: 10px;
+    display: inline-block;
+    padding: 5px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 800;
+    color: #0b0f1d;
+    background: linear-gradient(90deg, var(--aqua), var(--lavanda));
+  }
+
+  .panel {
+    margin-top: 16px;
+    padding: 16px 18px;
+    border-radius: 18px;
+    background: rgba(11, 15, 29, 0.72);
+    border: 1px solid rgba(201, 190, 255, 0.24);
+  }
+
+  .panel-title {
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--lavanda);
+    margin-bottom: 10px;
+  }
+
+  .top5-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .top5-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .rank-num {
+    width: 22px;
+    font-size: 15px;
+    font-weight: 800;
+    color: var(--aqua);
+    text-align: center;
+    flex-shrink: 0;
+  }
+
+  .mini-art {
+    width: 34px;
+    height: 34px;
+    border-radius: 7px;
+    object-fit: cover;
+    flex-shrink: 0;
+    border: 1px solid rgba(201, 190, 255, 0.35);
+  }
+
+  .mini-art-fallback {
+    width: 34px;
+    height: 34px;
+    border-radius: 7px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    font-weight: 800;
+    color: var(--aqua);
+    background: rgba(143, 168, 255, 0.2);
+    border: 1px solid rgba(201, 190, 255, 0.3);
+  }
+
+  .row-text {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .row-primary {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--branco);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .row-secondary {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--suave);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .row-count {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--lavanda);
+    flex-shrink: 0;
+  }
+
+  .cols {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+    margin-top: 14px;
+  }
+
+  .cols .panel {
+    margin-top: 0;
+  }
+
+  .simple-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .simple-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .footer {
+    margin-top: 14px;
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #959cc9;
+  }
+</style>
+</head>
+<body>
+  <div class="stage">
+    <main id="card" class="wrapped-card" aria-live="polite"></main>
+  </div>
+
+<script>
+(function () {
+  const MONTHS = [
+    'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+    'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
+  ]
+  const params = new URLSearchParams(window.location.search)
+  const preview = params.has('preview')
+  const cardEl = document.getElementById('card')
+  let lastSig = ''
+
+  function isSafeImg(url) {
+    return typeof url === 'string' && (url.startsWith('https://') || url.startsWith('http://127.0.0.1:'))
+  }
+
+  function formatTitle(report) {
+    if (report && report.kind === 'monthly' && report.month >= 1 && report.month <= 12) {
+      return 'Retrospectiva de ' + MONTHS[report.month - 1] + ' ' + report.year
+    }
+    return report && report.year ? 'Retrospectiva ' + report.year : 'Retrospectiva'
+  }
+
+  function clearEl(el) {
+    while (el.firstChild) el.removeChild(el.firstChild)
+  }
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag)
+    if (className) node.className = className
+    if (text !== undefined && text !== null) node.textContent = text
+    return node
+  }
+
+  function renderCard(state) {
+    const visible = Boolean(state && (state.visible || preview))
+    cardEl.classList.toggle('is-visible', visible)
+
+    const report = state && state.report ? state.report : null
+    const sig = JSON.stringify({ visible, report })
+    if (sig === lastSig) return
+    lastSig = sig
+
+    clearEl(cardEl)
+    if (!report) return
+
+    const header = el('div', 'header')
+    const headLeft = el('div')
+    headLeft.appendChild(el('div', 'eyebrow', 'RETROSPECTIVA · DELTE'))
+    headLeft.appendChild(el('h1', 'title', formatTitle(report)))
+    headLeft.appendChild(
+      el(
+        'div',
+        'subtitle',
+        (report.totalRequests || 0) + ' pedidos · ' + (report.uniqueRequesters || 0) + ' viewers · ' + (report.uniqueTracks || 0) + ' músicas',
+      ),
+    )
+    header.appendChild(headLeft)
+    header.appendChild(el('div', 'brand-pill', 'DELTE'))
+    cardEl.appendChild(header)
+
+    const tracks = Array.isArray(report.topTracks) ? report.topTracks : []
+    if (!report.totalRequests || tracks.length === 0) {
+      cardEl.appendChild(el('div', 'empty-state', 'Ainda sem músicas neste mês'))
+      const footer = el('div', 'footer')
+      footer.appendChild(el('span', '', 'Delte · Project Stage'))
+      footer.appendChild(el('span', '', formatTitle(report)))
+      cardEl.appendChild(footer)
+      return
+    }
+
+    // #1 Hero
+    const top1 = tracks[0]
+    const hero = el('section', 'hero')
+    if (isSafeImg(top1.artworkUrl)) {
+      const img = el('img', 'hero-art')
+      img.src = top1.artworkUrl
+      img.alt = ''
+      img.onerror = () => {
+        img.replaceWith(el('div', 'hero-art-fallback', '♪'))
+      }
+      hero.appendChild(img)
+    } else {
+      hero.appendChild(el('div', 'hero-art-fallback', '♪'))
+    }
+    const heroInfo = el('div', 'hero-info')
+    heroInfo.appendChild(el('div', 'hero-kicker', '★ MÚSICA Nº 1 DO MÊS'))
+    heroInfo.appendChild(el('div', 'hero-title', top1.label || ''))
+    heroInfo.appendChild(el('div', 'hero-artist', top1.secondary || ''))
+    const times = top1.count === 1 ? 'Tocada 1 vez' : 'Tocada ' + top1.count + ' vezes'
+    heroInfo.appendChild(el('div', 'hero-count', times))
+    hero.appendChild(heroInfo)
+    cardEl.appendChild(hero)
+
+    // Top 5 Músicas
+    const top5Panel = el('section', 'panel')
+    top5Panel.appendChild(el('div', 'panel-title', 'TOP 5 MÚSICAS'))
+    const top5List = el('div', 'top5-list')
+    tracks.slice(0, 5).forEach((t, idx) => {
+      const row = el('div', 'top5-row')
+      row.appendChild(el('span', 'rank-num', String(idx + 1)))
+      if (isSafeImg(t.artworkUrl)) {
+        const img = el('img', 'mini-art')
+        img.src = t.artworkUrl
+        img.alt = ''
+        img.onerror = () => { img.replaceWith(el('div', 'mini-art-fallback', '♪')) }
+        row.appendChild(img)
+      } else {
+        row.appendChild(el('div', 'mini-art-fallback', '♪'))
+      }
+      const txt = el('div', 'row-text')
+      txt.appendChild(el('div', 'row-primary', t.label || ''))
+      if (t.secondary) txt.appendChild(el('div', 'row-secondary', t.secondary))
+      row.appendChild(txt)
+      row.appendChild(el('span', 'row-count', t.count + 'x'))
+      top5List.appendChild(row)
+    })
+    top5Panel.appendChild(top5List)
+    cardEl.appendChild(top5Panel)
+
+    // Top Artistas + Quem mais pediu
+    const cols = el('div', 'cols')
+
+    const artPanel = el('section', 'panel')
+    artPanel.appendChild(el('div', 'panel-title', 'TOP ARTISTAS'))
+    const artList = el('div', 'simple-list')
+    const artists = Array.isArray(report.topArtists) ? report.topArtists.slice(0, 5) : []
+    artists.forEach((a, idx) => {
+      const row = el('div', 'simple-row')
+      row.appendChild(el('span', 'rank-num', String(idx + 1)))
+      const txt = el('div', 'row-text')
+      txt.appendChild(el('div', 'row-primary', a.label || ''))
+      row.appendChild(txt)
+      row.appendChild(el('span', 'row-count', a.count + 'x'))
+      artList.appendChild(row)
+    })
+    artPanel.appendChild(artList)
+    cols.appendChild(artPanel)
+
+    const reqPanel = el('section', 'panel')
+    reqPanel.appendChild(el('div', 'panel-title', 'QUEM MAIS PEDIU'))
+    const reqList = el('div', 'simple-list')
+    const requesters = Array.isArray(report.topRequesters) ? report.topRequesters.slice(0, 5) : []
+    requesters.forEach((r, idx) => {
+      const row = el('div', 'simple-row')
+      row.appendChild(el('span', 'rank-num', String(idx + 1)))
+      const txt = el('div', 'row-text')
+      txt.appendChild(el('div', 'row-primary', '@' + (r.label || '')))
+      row.appendChild(txt)
+      row.appendChild(el('span', 'row-count', r.count + 'x'))
+      reqList.appendChild(row)
+    })
+    reqPanel.appendChild(reqList)
+    cols.appendChild(reqPanel)
+
+    cardEl.appendChild(cols)
+
+    const footer = el('div', 'footer')
+    footer.appendChild(el('span', '', 'Delte · Project Stage'))
+    footer.appendChild(el('span', '', formatTitle(report)))
+    cardEl.appendChild(footer)
+  }
+
+  async function poll() {
+    try {
+      const res = await fetch('/retrospectiva.json', { cache: 'no-store' })
+      if (res.ok) {
+        renderCard(await res.json())
+      }
+    } catch (_) {
+      // Keep last rendered state while app restarts
+    }
+  }
+
+  void poll()
+  setInterval(() => void poll(), 1000)
+})()
+</script>
+</body>
+</html>

@@ -138,7 +138,7 @@ impl AppContext {
         let request = current_request(&runtime);
         let paused = playing && !probe.status.eq_ignore_ascii_case("playing");
 
-        let queue = persisted
+        let mut queue_items: Vec<OverlayQueueItem> = persisted
             .queue
             .iter()
             .take(settings.queue_count.clamp(1, 10) as usize)
@@ -154,6 +154,7 @@ impl AppContext {
                     .map(|track| track.artist_name.clone())
                     .unwrap_or_default(),
                 requested_by: item.requested_by.clone(),
+                requested_by_avatar: None,
                 source: item.source.clone(),
                 tier: item.tier,
             })
@@ -166,38 +167,120 @@ impl AppContext {
             )
         });
 
+        let requested_with_points = request
+            .as_ref()
+            .is_some_and(|request| request.source == "channel-points");
+        let source = request
+            .as_ref()
+            .map(|r| r.source.clone())
+            .unwrap_or_default();
+        let tier = request
+            .as_ref()
+            .map(|r| r.tier)
+            .unwrap_or(crate::models::QueueTier::Normal);
+        let paid_amount_label = request.as_ref().and_then(|r| r.paid_amount_label.clone());
+        let requests_open = persisted.settings.request_limits.requests_open;
+        let requested_by = request.map(|request| request.requested_by);
+        let title = probe.title.clone();
+        let artist = probe.artist.clone();
+        let album = probe.album.clone();
+        let artwork_url = probe.artwork_url.clone();
+        let position_ms = current_position(probe, chrono::Utc::now());
+        let duration_ms = probe.duration_ms;
+        let show_queue = settings.show_queue;
+        let art_colors = settings.art_colors;
+        let show_while_paused = settings.show_while_paused;
+        let pop_up_seconds = settings.pop_up_seconds;
+
+        // Release read locks before any async Twitch Helix avatar lookup.
+        drop(runtime);
+        drop(persisted);
+
+        let requested_by_avatar = match requested_by.as_deref() {
+            Some(login) if !source.is_empty() && source != "playlist" => {
+                self.resolve_twitch_avatar(login).await
+            }
+            _ => None,
+        };
+        for item in &mut queue_items {
+            if !item.requested_by.is_empty() && item.source != "playlist" {
+                item.requested_by_avatar = self.resolve_twitch_avatar(&item.requested_by).await;
+            }
+        }
+
         OverlayState {
             playing,
             paused,
-            title: probe.title.clone(),
-            artist: probe.artist.clone(),
-            album: probe.album.clone(),
-            artwork_url: probe.artwork_url.clone(),
-            requested_with_points: request
-                .as_ref()
-                .is_some_and(|request| request.source == "channel-points"),
-            source: request
-                .as_ref()
-                .map(|r| r.source.clone())
-                .unwrap_or_default(),
-            tier: request
-                .as_ref()
-                .map(|r| r.tier)
-                .unwrap_or(crate::models::QueueTier::Normal),
-            paid_amount_label: request
-                .as_ref()
-                .and_then(|r| r.paid_amount_label.clone()),
-            requests_open: persisted.settings.request_limits.requests_open,
-            requested_by: request.map(|request| request.requested_by),
-            position_ms: current_position(probe, chrono::Utc::now()),
-            duration_ms: probe.duration_ms,
-            show_queue: settings.show_queue,
-            queue,
+            title,
+            artist,
+            album,
+            artwork_url,
+            requested_with_points,
+            source,
+            tier,
+            paid_amount_label,
+            requests_open,
+            requested_by,
+            requested_by_avatar,
+            position_ms,
+            duration_ms,
+            show_queue,
+            queue: queue_items,
             hint,
-            art_colors: settings.art_colors,
-            show_while_paused: settings.show_while_paused,
-            pop_up_seconds: settings.pop_up_seconds,
+            art_colors,
+            show_while_paused,
+            pop_up_seconds,
         }
+    }
+
+    /// Resolves and caches a Twitch user's `profile_image_url` via
+    /// `GET https://api.twitch.tv/helix/users?login=<name>`.
+    /// Returns `None` without caching when the app has no Twitch token yet.
+    pub async fn resolve_twitch_avatar(&self, raw_login: &str) -> Option<String> {
+        let login = normalize_twitch_login(raw_login)?;
+        if let Some(cached) = self.twitch_avatar_cache.read().await.get(&login) {
+            return cached.clone();
+        }
+
+        let client_id = self.effective_twitch_client_id().await?;
+        let token = match self.access_token(crate::models::AuthSlot::Broadcaster).await {
+            Ok(token) => token,
+            Err(_) => self.access_token(crate::models::AuthSlot::Bot).await.ok()?,
+        };
+
+        let fetched = fetch_twitch_avatar_from_helix(&self.http, &client_id, &token, &login).await;
+        if let Some(url_opt) = fetched {
+            self.twitch_avatar_cache
+                .write()
+                .await
+                .insert(login, url_opt.clone());
+            url_opt
+        } else {
+            None
+        }
+    }
+
+    /// Current state for the OBS `/retrospectiva` browser source.
+    pub async fn retrospective_overlay_state(&self) -> crate::models::RetrospectiveOverlayState {
+        self.retrospective_overlay.read().await.clone()
+    }
+
+    /// Shows or hides the monthly/annual retrospective card on `/retrospectiva`.
+    pub async fn set_retrospective_overlay(
+        &self,
+        visible: bool,
+        kind: &str,
+        year: i32,
+        month: Option<u32>,
+    ) -> AppState {
+        let report = self.get_retrospective(kind, year, month).await;
+        {
+            let mut slot = self.retrospective_overlay.write().await;
+            slot.visible = visible;
+            slot.report = report;
+        }
+        self.emit_state().await;
+        self.snapshot().await
     }
 
     pub async fn verify_control_token(&self, provided: &str) -> bool {
@@ -329,6 +412,55 @@ impl AppContext {
             _ => CommandResult::error("Comando Stream Deck desconhecido."),
         }
     }
+}
+
+/// Validates and normalizes a Twitch login name (`[a-z0-9_]{1,25}`).
+pub(crate) fn normalize_twitch_login(raw: &str) -> Option<String> {
+    let login = raw.trim().trim_start_matches('@').to_ascii_lowercase();
+    if login.is_empty()
+        || login.len() > 25
+        || !login
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    {
+        return None;
+    }
+    Some(login)
+}
+
+/// Calls Twitch Helix `GET /helix/users?login=<login>` and returns:
+/// - `Some(Some(url))` when the user has a valid `https://` `profile_image_url`,
+/// - `Some(None)` when Twitch responded 200 with no matching user (cacheable miss),
+/// - `None` on network/auth error (do not cache permanently).
+async fn fetch_twitch_avatar_from_helix(
+    client: &reqwest::Client,
+    client_id: &str,
+    token: &str,
+    login: &str,
+) -> Option<Option<String>> {
+    let mut url = reqwest::Url::parse("https://api.twitch.tv/helix/users").ok()?;
+    url.query_pairs_mut().append_pair("login", login);
+    let resp = client
+        .get(url)
+        .header("Client-Id", client_id)
+        .bearer_auth(token)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let payload: serde_json::Value = resp.json().await.ok()?;
+    let avatar = payload
+        .get("data")
+        .and_then(|d| d.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|u| u.get("profile_image_url"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|u| u.starts_with("https://"))
+        .map(str::to_string);
+    Some(avatar)
 }
 
 /// The request behind the track playing now. Only credited while it still

@@ -509,9 +509,11 @@ impl AppContext {
         true
     }
 
-    /// Runs a redemption through the same rules as a chat request. Queued:
-    /// the redemption is fulfilled. Turned away: it's cancelled, which
-    /// refunds the viewer's points.
+    /// Runs a redemption through the same rules as a chat request:
+    /// - Queued directly: fulfilled immediately (points used).
+    /// - Sent to "Precisa de atenção": points stay held on Twitch until the
+    ///   streamer chooses an option (fulfilled) or removes the item (refunded).
+    /// - Turned away / stale: cancelled immediately (points refunded).
     async fn settle_redemption(
         self: &Arc<Self>,
         broadcaster_id: &str,
@@ -522,35 +524,83 @@ impl AppContext {
             return;
         }
         let query = redemption.user_input.trim();
+        let pending = crate::models::PendingRedemption {
+            broadcaster_id: broadcaster_id.to_string(),
+            reward_id: reward_id.to_string(),
+            redemption_id: redemption.id.clone(),
+            user_login: redemption.user_login.clone(),
+        };
 
-        let (queued, message) = if is_stale(&redemption.redeemed_at) {
+        let (queued, held_for_attention, message) = if is_stale(&redemption.redeemed_at) {
             (
                 false,
-                "that request waited too long for the app, so your points were refunded.".to_string(),
+                false,
+                "esse pedido demorou demais, então seus pontos foram devolvidos.".to_string(),
             )
         } else {
-            let result = self
-                .process_request(&redemption.user_name, query, false, "channel-points")
+            let (result, needs_attention) = self
+                .process_request_with_redemption(
+                    &redemption.user_name,
+                    query,
+                    false,
+                    "channel-points",
+                    crate::models::QueueTier::Normal,
+                    None,
+                    Some(pending.clone()),
+                )
                 .await;
-            if result.ok {
-                (true, result.message)
+            if needs_attention {
+                (false, true, result.message)
+            } else if result.ok {
+                (true, false, result.message)
             } else {
-                (false, format!("{} Your points were refunded.", result.message))
+                (false, false, format!("{} Seus pontos foram devolvidos.", result.message))
             }
         };
 
         self.add_log(
-            if queued { LogLevel::Info } else { LogLevel::Warn },
+            if queued || held_for_attention {
+                LogLevel::Info
+            } else {
+                LogLevel::Warn
+            },
             format!(
-                "Channel Points request from @{}: {} ({message})",
+                "Pontos do canal de @{}: {} ({}{})",
                 redemption.user_name,
-                if query.is_empty() { "<empty request>" } else { query },
+                if query.is_empty() { "<pedido vazio>" } else { query },
+                message,
+                if held_for_attention {
+                    " — pontos guardados até decisão em Precisa de atenção"
+                } else {
+                    ""
+                }
             ),
         )
         .await;
 
+        if !held_for_attention {
+            self.settle_pending_redemption(&pending, queued).await;
+        }
+
+        let chat_text = if message.starts_with('@') {
+            message
+        } else {
+            format!("@{} {message}", redemption.user_login)
+        };
+        self.send_chat(chat_text).await;
+    }
+
+    /// Settles a Channel Points redemption on Twitch (`fulfilled = true` uses the
+    /// points; `fulfilled = false` cancels and refunds the points to the viewer).
+    pub(super) async fn settle_pending_redemption(
+        &self,
+        pending: &crate::models::PendingRedemption,
+        fulfilled: bool,
+    ) {
         let http = &self.http;
-        let redemption_id = redemption.id.as_str();
+        let broadcaster_id = pending.broadcaster_id.as_str();
+        let reward_id = pending.reward_id.as_str();
+        let redemption_id = pending.redemption_id.as_str();
         let settled = self
             .with_broadcaster(|client_id, token| async move {
                 let auth = HelixAuth { client_id: &client_id, token: &token };
@@ -560,7 +610,7 @@ impl AppContext {
                     broadcaster_id,
                     reward_id,
                     redemption_id,
-                    queued,
+                    fulfilled,
                 )
                 .await
             })
@@ -569,16 +619,23 @@ impl AppContext {
             self.add_log(
                 LogLevel::Warn,
                 format!(
-                    "Couldn't {} @{}'s redemption on Twitch: {error}. Settle it from the reward queue in your Twitch dashboard.",
-                    if queued { "complete" } else { "refund" },
-                    redemption.user_name
+                    "Não foi possível {} os pontos de @{} na Twitch: {error}. Resolva pela fila de recompensas no painel da Twitch.",
+                    if fulfilled { "confirmar" } else { "devolver" },
+                    pending.user_login
+                ),
+            )
+            .await;
+        } else {
+            self.add_log(
+                LogLevel::Info,
+                format!(
+                    "Pontos do canal de @{} {} na Twitch.",
+                    pending.user_login,
+                    if fulfilled { "usados (resgate confirmado)" } else { "devolvidos (resgate cancelado)" }
                 ),
             )
             .await;
         }
-
-        self.send_chat(format!("@{} {message}", redemption.user_login))
-            .await;
     }
 }
 

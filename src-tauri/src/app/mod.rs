@@ -73,6 +73,8 @@ pub struct AppContext {
     seen_redemptions: std::sync::Mutex<std::collections::VecDeque<String>>,
     seen_paid_events: std::sync::Mutex<std::collections::VecDeque<String>>,
     apple_health_nudge: tokio::sync::Notify,
+    twitch_avatar_cache: RwLock<std::collections::HashMap<String, Option<String>>>,
+    retrospective_overlay: RwLock<crate::models::RetrospectiveOverlayState>,
 }
 
 struct TwitchConnection {
@@ -208,6 +210,8 @@ impl AppContext {
             seen_redemptions: std::sync::Mutex::new(Default::default()),
             seen_paid_events: std::sync::Mutex::new(Default::default()),
             apple_health_nudge: tokio::sync::Notify::new(),
+            twitch_avatar_cache: RwLock::new(std::collections::HashMap::new()),
+            retrospective_overlay: RwLock::new(crate::models::RetrospectiveOverlayState::default()),
         })
     }
 
@@ -353,6 +357,7 @@ impl AppContext {
             now_playing_request: overlay::current_request(&runtime),
             listen: runtime.listen.clone(),
             history_count,
+            retrospective_overlay_visible: self.retrospective_overlay.read().await.visible,
             stats: AppStats {
                 total_requests: persisted.queue.len(),
                 unresolved_requests: persisted.needs_attention.len()

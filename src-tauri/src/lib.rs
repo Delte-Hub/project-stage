@@ -189,6 +189,8 @@ pub fn run() {
             get_history,
             get_ranking,
             get_retrospective,
+            set_retrospective_overlay,
+            fetch_artwork_data_url,
             get_control_token,
             regenerate_control_token
         ])
