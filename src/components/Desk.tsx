@@ -248,6 +248,68 @@ function PaidRequestsPanel({ store, items }: { store: AppStore; items: PaidReque
   )
 }
 
+// ---- Needs Attention ("Precisa de atenção") ---------------------------------
+
+function NeedsAttentionPanel({ store, items }: { store: AppStore; items: QueueItem[] }) {
+  if (!items.length) {
+    return null
+  }
+
+  return (
+    <section className={cx(s.section, s.attentionPanel)} aria-label="Precisa de atenção">
+      <div className={s.sectionHead}>
+        <span className={cx(s.label, s.statusWarn)}>
+          Precisa de atenção ({items.length})
+        </span>
+        <span className={s.hint}>Fora da fila para não travar — escolha a versão certa ou remova</span>
+      </div>
+      <ul className={s.list}>
+        {items.map((item) => {
+          const reviewing = store.reviewId === item.id
+          const title = item.track?.title ?? `“${item.query}”`
+          const reason =
+            item.handoffNote ||
+            (item.explicitRestricted
+              ? 'Restrita pela conta do Apple Music — escolha outra versão.'
+              : 'Não foi possível tocar automaticamente — escolha a versão certa ou remova.')
+          return (
+            <div key={item.id}>
+              <li className={cx(s.row, s.rowReview)}>
+                <Art url={item.track?.artworkUrl} title={title} className={s.rowArt} />
+                <div className={s.rowMain}>
+                  <div className={s.rowTitle}>{title}</div>
+                  <div className={cx(s.rowSub, s.rowSubWarn)}>{reason}</div>
+                </div>
+                <div className={s.rowWho}>
+                  <span className={s.rowWhoName}>@{item.requestedBy}</span>
+                  <span className={s.rowWhoMeta}>{sourceLabel(item.source)}</span>
+                </div>
+                <div className={s.rowActions}>
+                  <button
+                    type="button"
+                    className={cx(s.btn, s.btnSmall, s.btnPrimary)}
+                    onClick={() => store.reviewRequestById(item.id)}
+                  >
+                    {reviewing ? 'Escolhendo…' : 'Escolher versão'}
+                  </button>
+                  <button
+                    type="button"
+                    className={cx(s.btn, s.btnSmall, s.btnGhost)}
+                    onClick={() => store.removeQueueItemById(item.id)}
+                  >
+                    Remover
+                  </button>
+                </div>
+              </li>
+              {reviewing ? <ReviewPanel store={store} /> : null}
+            </div>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
 // ---- Queue ------------------------------------------------------------------
 
 function needsReview(item: QueueItem) {
@@ -462,6 +524,7 @@ export function Desk({ store, state }: { store: AppStore; state: AppState }) {
 
       <section className={s.queue} aria-label="Fila de pedidos">
         <PaidRequestsPanel store={store} items={state.paidRequests} />
+        <NeedsAttentionPanel store={store} items={state.needsAttention} />
 
         <div className={s.queueHeader}>
           <span className={s.label} style={{ flex: 1 }}>

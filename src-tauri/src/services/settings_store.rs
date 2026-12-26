@@ -263,6 +263,7 @@ impl SettingsStore {
         let mut imported = PersistedState {
             settings,
             queue,
+            needs_attention: Vec::new(),
             paid_requests: Vec::new(),
             logs,
             auth: Default::default(),

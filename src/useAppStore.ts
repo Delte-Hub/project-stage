@@ -252,11 +252,20 @@ export function useAppStore() {
   }, [appendLog, refreshState, syncState])
 
   const queue = state?.queue ?? []
+  const needsAttention = state?.needsAttention ?? []
   const featuredRequest = queue[0] ?? null
-  const reviewRequest = queue.find((item) => item.id === reviewId) ?? null
+  const reviewRequest =
+    needsAttention.find((item) => item.id === reviewId) ??
+    queue.find((item) => item.id === reviewId) ??
+    null
 
   useEffect(() => {
-    if (reviewId && state && !state.queue.some((item) => item.id === reviewId)) {
+    if (
+      reviewId &&
+      state &&
+      !state.needsAttention.some((item) => item.id === reviewId) &&
+      !state.queue.some((item) => item.id === reviewId)
+    ) {
       setReviewId(null)
       setSearchResults(null)
     }
@@ -571,10 +580,14 @@ export function useAppStore() {
 
   const queueRef = useRef(queue)
   queueRef.current = queue
+  const needsAttentionRef = useRef(needsAttention)
+  needsAttentionRef.current = needsAttention
   const startReviewRef = useRef(startReview)
   startReviewRef.current = startReview
   const reviewRequestById = useCallback((id: string) => {
-    const item = queueRef.current.find((candidate) => candidate.id === id)
+    const item =
+      needsAttentionRef.current.find((candidate) => candidate.id === id) ??
+      queueRef.current.find((candidate) => candidate.id === id)
     if (item) {
       startReviewRef.current(item)
     }

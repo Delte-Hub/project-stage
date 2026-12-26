@@ -214,6 +214,12 @@ const state: AppState = {
     request('q2', 'kodakgrain', 'channel-points', 'dreams fleetwood mac', track('3', 'Dreams', 'Fleetwood Mac', 'Rumours', 257_000), 4, 'normal'),
     request('q3', 'mixtape_max', 'twitch', 'september earth wind and fire', track('4', 'September', 'Earth, Wind & Fire', 'The Best of Earth, Wind & Fire, Vol. 1', 215_000), 1, 'normal'),
   ],
+  needsAttention: [
+    {
+      ...request('att-1', 'pedro_live', 'twitch', 'musica rara ao vivo', null, 2, 'normal'),
+      handoffNote: 'Não foi possível tocar no Apple Music. Escolha a versão certa ou remova.',
+    },
+  ],
   paidRequests,
   readyRequest: null,
   logs: [
@@ -443,8 +449,25 @@ async function invoke(command: string, args: Record<string, unknown> = {}): Prom
       return ok()
     case 'remove_request':
       state.queue = state.queue.filter((item) => item.id !== args.id)
+      state.needsAttention = state.needsAttention.filter((item) => item.id !== args.id)
       emit('stateChanged', snapshot())
       return snapshot()
+    case 'approve_request': {
+      const payload = args.payload as { requestId?: string | null; track?: TrackMatch | null }
+      const idx = state.needsAttention.findIndex((i) => i.id === payload.requestId)
+      if (idx >= 0 && payload.track) {
+        const [item] = state.needsAttention.splice(idx, 1)
+        state.queue.push({
+          ...item,
+          track: payload.track,
+          resolution: 'matched',
+          requiresManualReview: false,
+          handoffState: 'ready-to-send',
+        })
+      }
+      emit('stateChanged', snapshot())
+      return snapshot()
+    }
     case 'clear_queue':
       state.queue = []
       emit('stateChanged', snapshot())

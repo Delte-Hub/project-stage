@@ -276,6 +276,36 @@ async fn handle_connection(
         .await;
     }
 
+    if path == "/api/dock/search" && request.method == "POST" {
+        if !authorized {
+            return write_response(
+                &mut stream,
+                "403 Forbidden",
+                "application/json; charset=utf-8",
+                br#"{"ok":false,"error":"unauthorized"}"#,
+            )
+            .await;
+        }
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&request.body).unwrap_or(serde_json::Value::Null);
+        let query = parsed["query"].as_str().unwrap_or("").trim();
+        let body = match context.search_apple_music(query).await {
+            Ok(result) => serde_json::to_vec(&result)?,
+            Err(error) => serde_json::to_vec(&serde_json::json!({
+                "query": query,
+                "matches": [],
+                "error": error.to_string()
+            }))?,
+        };
+        return write_response(
+            &mut stream,
+            "200 OK",
+            "application/json; charset=utf-8",
+            &body,
+        )
+        .await;
+    }
+
     if let Some(command) = path.strip_prefix("/control/") {
         if request.method != "GET" && request.method != "POST" {
             return write_response(

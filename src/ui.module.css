@@ -1202,6 +1202,16 @@
   padding: 0 16px;
 }
 
+.attentionPanel {
+  padding-top: 12px;
+  border-bottom: 1px solid rgba(255, 194, 236, 0.36);
+  background: linear-gradient(180deg, rgba(255, 194, 236, 0.12), rgba(18, 22, 40, 0.45));
+}
+
+.attentionPanel .sectionHead {
+  padding: 0 16px;
+}
+
 .rowPaid {
   background: rgba(255, 194, 236, 0.06);
 }

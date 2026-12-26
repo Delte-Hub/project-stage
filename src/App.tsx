@@ -94,7 +94,7 @@ function Main({ store, state }: { store: AppStore; state: AppState }) {
         }}
         onShowPlayer={store.showPlayer}
         showListen={listenUnlocked}
-        paidCount={state.paidRequests.length}
+        paidCount={state.paidRequests.length + state.needsAttention.length}
       />
       <main className={s.content}>
         <AlertStack store={store} state={state} />

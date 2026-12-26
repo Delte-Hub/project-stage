@@ -267,6 +267,22 @@
       <div id="paid-list" class="list"></div>
     </section>
 
+    <section id="attention-card" class="card" style="display:none;border-color:rgba(255,194,236,0.5)">
+      <div class="head">
+        <span class="eyebrow" style="color:var(--rosa)">Precisa de atenção</span>
+        <span id="attention-count" class="pill" style="border-color:var(--rosa);color:var(--rosa)">0</span>
+      </div>
+      <div id="attention-list" class="list"></div>
+      <div id="attention-picker" style="display:none;margin-top:8px;padding-top:8px;border-top:1px solid rgba(195,200,242,0.18)">
+        <div style="display:flex;gap:6px;margin-bottom:6px">
+          <input id="picker-input" type="text" placeholder="Buscar no Apple Music..." style="flex:1;min-width:0;padding:6px 8px;border-radius:8px;border:1px solid rgba(201,190,255,0.35);background:rgba(11,15,29,0.85);color:var(--branco);font-family:inherit;font-size:11px" />
+          <button id="picker-search" class="primary small" type="button">Buscar</button>
+          <button id="picker-close" class="small" type="button">Fechar</button>
+        </div>
+        <div id="picker-results" class="list"></div>
+      </div>
+    </section>
+
     <section class="card">
       <div class="head">
         <span class="eyebrow">Fila ativa</span>
@@ -299,10 +315,19 @@
   const paidCard = document.getElementById('paid-card')
   const paidCount = document.getElementById('paid-count')
   const paidList = document.getElementById('paid-list')
+  const attentionCard = document.getElementById('attention-card')
+  const attentionCount = document.getElementById('attention-count')
+  const attentionList = document.getElementById('attention-list')
+  const attentionPicker = document.getElementById('attention-picker')
+  const pickerInput = document.getElementById('picker-input')
+  const pickerSearchBtn = document.getElementById('picker-search')
+  const pickerCloseBtn = document.getElementById('picker-close')
+  const pickerResults = document.getElementById('picker-results')
   const queueCount = document.getElementById('queue-count')
   const queueList = document.getElementById('queue-list')
 
   let requestsOpen = true
+  let pickingId = null
 
   function setError(msg) {
     if (!msg) {
@@ -334,6 +359,91 @@
       setError('Sem conexão com o Project Stage.')
     }
   }
+
+  function closePicker() {
+    pickingId = null
+    attentionPicker.style.display = 'none'
+    clearEl(pickerResults)
+  }
+
+  async function runPickerSearch() {
+    const q = pickerInput.value.trim()
+    if (!q || !pickingId) return
+    clearEl(pickerResults)
+    const loading = document.createElement('div')
+    loading.className = 'empty'
+    loading.textContent = 'Buscando no Apple Music...'
+    pickerResults.appendChild(loading)
+    try {
+      const res = await fetch('/api/dock/search', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Stage-Token': token,
+        },
+        body: JSON.stringify({ query: q }),
+      })
+      if (!res.ok) {
+        clearEl(pickerResults)
+        setError('Falha ao buscar (HTTP ' + res.status + ').')
+        return
+      }
+      const data = await res.json()
+      const matches = Array.isArray(data.matches) ? data.matches : []
+      clearEl(pickerResults)
+      if (!matches.length) {
+        const none = document.createElement('div')
+        none.className = 'empty'
+        none.textContent = 'Nenhum resultado. Tente outros termos.'
+        pickerResults.appendChild(none)
+        return
+      }
+      matches.slice(0, 5).forEach((track) => {
+        const row = document.createElement('div')
+        row.className = 'row'
+        const info = document.createElement('div')
+        info.className = 'row-info'
+        const t = document.createElement('div')
+        t.className = 'row-title'
+        t.textContent = track.title || ''
+        const m = document.createElement('div')
+        m.className = 'row-meta'
+        m.textContent = (track.artistName || '') + (track.explicit ? ' [E]' : '')
+        info.appendChild(t)
+        info.appendChild(m)
+        const pickBtn = document.createElement('button')
+        pickBtn.className = 'primary small'
+        pickBtn.textContent = 'Usar'
+        pickBtn.addEventListener('click', async () => {
+          const target = pickingId
+          closePicker()
+          await sendAction('approveAttention', { id: target, track })
+        })
+        row.appendChild(info)
+        row.appendChild(pickBtn)
+        pickerResults.appendChild(row)
+      })
+    } catch (_) {
+      clearEl(pickerResults)
+      setError('Erro ao buscar no Apple Music.')
+    }
+  }
+
+  function openPicker(item) {
+    pickingId = item.id
+    pickerInput.value = item.query || (item.track && item.track.title) || ''
+    attentionPicker.style.display = 'block'
+    void runPickerSearch()
+  }
+
+  pickerSearchBtn.addEventListener('click', () => void runPickerSearch())
+  pickerCloseBtn.addEventListener('click', closePicker)
+  pickerInput.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault()
+      void runPickerSearch()
+    }
+  })
 
   btnPause.addEventListener('click', () => sendAction('togglePlayPause'))
   btnSkip.addEventListener('click', () => sendAction('skip'))
@@ -410,6 +520,49 @@
       paidList.appendChild(row)
     })
 
+    // Needs attention ("Precisa de atenção") — sidelined songs that never block the active queue
+    const attention = Array.isArray(data.needsAttention) ? data.needsAttention : []
+    attentionCard.style.display = attention.length > 0 ? '' : 'none'
+    attentionCount.textContent = String(attention.length)
+    if (pickingId && !attention.some((i) => i.id === pickingId)) {
+      closePicker()
+    }
+    clearEl(attentionList)
+    attention.forEach((item) => {
+      const row = document.createElement('div')
+      row.className = 'row'
+      row.style.borderColor = 'rgba(255,194,236,0.35)'
+
+      const info = document.createElement('div')
+      info.className = 'row-info'
+      const t = document.createElement('div')
+      t.className = 'row-title'
+      t.textContent = (item.track && item.track.title) || item.query || 'Pedido'
+      const m = document.createElement('div')
+      m.className = 'row-meta'
+      m.textContent = '@' + item.requestedBy + (item.handoffNote ? ' · ' + item.handoffNote : '')
+      info.appendChild(t)
+      info.appendChild(m)
+
+      const actions = document.createElement('div')
+      actions.className = 'row-actions'
+      const fixBtn = document.createElement('button')
+      fixBtn.className = 'primary small'
+      fixBtn.textContent = 'Escolher'
+      fixBtn.addEventListener('click', () => openPicker(item))
+
+      const rmBtn = document.createElement('button')
+      rmBtn.className = 'danger small'
+      rmBtn.textContent = 'Remover'
+      rmBtn.addEventListener('click', () => sendAction('removeAttention', { id: item.id }))
+
+      actions.appendChild(fixBtn)
+      actions.appendChild(rmBtn)
+      row.appendChild(info)
+      row.appendChild(actions)
+      attentionList.appendChild(row)
+    })
+
     // Queue
     const queue = Array.isArray(data.queue) ? data.queue : []
     queueCount.textContent = String(queue.length)
@@ -432,13 +585,11 @@
         const m = document.createElement('div')
         m.className = 'row-meta'
         const tierLabel = item.tier && item.tier !== 'normal' ? ' [' + item.tier.toUpperCase() + ']' : ''
-        const warnLabel = item.requiresManualReview ? ' · Precisa de atenção' : ''
         m.textContent =
           ((item.track && item.track.artistName) || '') +
           ' · @' +
           item.requestedBy +
-          tierLabel +
-          warnLabel
+          tierLabel
         info.appendChild(t)
         info.appendChild(m)
 

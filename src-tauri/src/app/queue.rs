@@ -129,7 +129,22 @@ impl AppContext {
             if let Err(message) = live_check {
                 return CommandResult::error(message);
             }
-            inserted_position = queue_engine::insert_with_priority(&mut persisted.queue, request.clone()) + 1;
+            if track.is_some() {
+                inserted_position =
+                    queue_engine::insert_with_priority(&mut persisted.queue, request.clone()) + 1;
+            } else {
+                let mut attention_item = request.clone();
+                attention_item.resolution = ResolutionStatus::ManualReview;
+                attention_item.requires_manual_review = true;
+                attention_item.handoff_state = QueueHandoffState::ManualReview;
+                attention_item.handoff_note = Some(
+                    "Nenhuma correspondência automática no Apple Music. Escolha a versão certa ou remova."
+                        .to_string(),
+                );
+                attention_item.handoff_updated_at = Some(crate::models::now_iso());
+                persisted.needs_attention.push(attention_item);
+                inserted_position = 0;
+            }
         }
 
         let _ = self.save_persisted().await;
@@ -160,12 +175,14 @@ impl AppContext {
             ))
         } else {
             self.add_log(
-                LogLevel::Info,
-                format!("Pedido \"{query}\" de {requested_by} aguardando revisão manual."),
+                LogLevel::Warn,
+                format!(
+                    "Pedido \"{query}\" de @{requested_by} movido para Precisa de atenção (sem correspondência automática)."
+                ),
             )
             .await;
             CommandResult::ok(format!(
-                "Pedido \"{query}\" enviado para revisão manual no Apple Music."
+                "@{requested_by} não encontrei \"{query}\" automaticamente no Apple Music. Movi para \"Precisa de atenção\" para o streamer escolher a versão certa."
             ))
         }
     }
@@ -236,7 +253,21 @@ impl AppContext {
 
         let inserted_position = {
             let mut persisted = self.persisted.write().await;
-            queue_engine::insert_with_priority(&mut persisted.queue, request.clone()) + 1
+            if track.is_some() {
+                queue_engine::insert_with_priority(&mut persisted.queue, request.clone()) + 1
+            } else {
+                let mut attention_item = request.clone();
+                attention_item.resolution = ResolutionStatus::ManualReview;
+                attention_item.requires_manual_review = true;
+                attention_item.handoff_state = QueueHandoffState::ManualReview;
+                attention_item.handoff_note = Some(
+                    "Pedido pago sem correspondência automática. Escolha a versão certa para recolocar na fila."
+                        .to_string(),
+                );
+                attention_item.handoff_updated_at = Some(crate::models::now_iso());
+                persisted.needs_attention.push(attention_item);
+                0
+            }
         };
 
         let _ = self.save_persisted().await;
@@ -252,8 +283,12 @@ impl AppContext {
                 track.artist_name
             ))
         } else {
+            self.send_chat(format!(
+                "@{requested_by} não encontrei \"{query}\" automaticamente. Movi para \"Precisa de atenção\" para o streamer escolher a versão certa."
+            ))
+            .await;
             CommandResult::ok(format!(
-                "Pedido pago \"{query}\" adicionado para revisão manual (#{inserted_position})."
+                "Pedido pago \"{query}\" movido para Precisa de atenção para escolha da versão certa."
             ))
         }
     }
@@ -427,9 +462,10 @@ impl AppContext {
     pub async fn remove_request(self: &Arc<Self>, id: &str) -> AppState {
         let removed = {
             let mut persisted = self.persisted.write().await;
-            let removed = persisted.queue.iter().find(|item| item.id == id).cloned();
+            let removed_from_queue = persisted.queue.iter().find(|item| item.id == id).cloned();
             persisted.queue.retain(|item| item.id != id);
-            removed
+            persisted.needs_attention.retain(|item| item.id != id);
+            removed_from_queue
         };
         if let Some(item) = removed {
             self.withdraw_from_player(&item).await;
@@ -459,7 +495,14 @@ impl AppContext {
     ) -> CommandResult {
         let removed = {
             let mut persisted = self.persisted.write().await;
-            queue_engine::remove_latest_request_by_user(&mut persisted.queue, requested_by)
+            queue_engine::remove_latest_request_by_user(&mut persisted.queue, requested_by).or_else(
+                || {
+                    queue_engine::remove_latest_request_by_user(
+                        &mut persisted.needs_attention,
+                        requested_by,
+                    )
+                },
+            )
         };
 
         match removed {
@@ -600,30 +643,6 @@ impl AppContext {
     }
 
     pub(super) async fn ensure_queue_progress(self: &Arc<Self>, reason: &str) {
-        self.promote_front_request(reason).await;
-
-        let request = {
-            let persisted = self.persisted.read().await;
-            let settings = persisted.settings.clone();
-            let Some(request) = persisted.queue.first().cloned() else {
-                return;
-            };
-
-            if !settings.player.auto_queue
-                || request.resolution != crate::models::ResolutionStatus::Matched
-                || request.track.is_none()
-                || request.requires_manual_review
-                || !matches!(
-                    request.handoff_state,
-                    QueueHandoffState::PendingMatch | QueueHandoffState::ReadyToSend
-                )
-            {
-                return;
-            }
-
-            request
-        };
-
         {
             let mut runtime = self.runtime.write().await;
             // While Listen together plays another streamer's music, requests
@@ -634,63 +653,62 @@ impl AppContext {
             runtime.auto_handoff_in_flight = true;
         }
 
-        let track = request.track.as_ref().expect("auto mode requires a track");
-        let outcome = self.player_bridge.dispatch_track(&self.handle, &track.id).await;
-
-        let (ok, detail) = match &outcome {
-            Ok(summary) => (true, summary.clone()),
-            Err(error) => (false, error.to_string()),
-        };
-        self.add_log(
-            if ok { LogLevel::Info } else { LogLevel::Warn },
-            format!(
-                "Auto-queue dispatch for \"{}\" after {}: {}",
-                track.title, reason, detail
-            ),
-        )
+        let ctx = Arc::clone(self);
+        let outcome = advance_queue_with(&self.persisted, |track_id| {
+            let ctx = Arc::clone(&ctx);
+            let id = track_id.to_string();
+            async move {
+                ctx.player_bridge
+                    .dispatch_track(&ctx.handle, &id)
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+        })
         .await;
 
-        self.update_request_handoff(
-            &request.id,
-            if ok {
-                QueueHandoffState::SentToPlayer
-            } else {
-                QueueHandoffState::FailedDispatch
-            },
-            Some(detail),
-        )
-        .await;
-
-        let mut runtime = self.runtime.write().await;
-        runtime.auto_handoff_in_flight = false;
-    }
-
-    /// Keeps the front request's manual-review flag in sync. A matched
-    /// request with no manual review simply stays PendingMatch until it is
-    /// dispatched (auto-queue or the manual "send now" action); there is no
-    /// separate ReadyToSend staging step to promote it into.
-    pub(super) async fn promote_front_request(&self, _reason: &str) {
-        let mut changed = false;
         {
-            let mut persisted = self.persisted.write().await;
-            let Some(front) = persisted.queue.first_mut() else {
-                return;
-            };
+            let mut runtime = self.runtime.write().await;
+            runtime.auto_handoff_in_flight = false;
+        }
 
-            if (front.track.is_none() || front.resolution == ResolutionStatus::ManualReview)
-                && (front.handoff_state != QueueHandoffState::ManualReview
-                    || !front.requires_manual_review)
-            {
-                front.handoff_state = QueueHandoffState::ManualReview;
-                front.requires_manual_review = true;
-                front.handoff_note =
-                    Some("Manual review required before this request can be sent.".to_string());
-                front.handoff_updated_at = Some(crate::models::now_iso());
-                changed = true;
+        for sidelined in &outcome.sidelined {
+            let notice = format_attention_chat_notice(&sidelined.item);
+            self.send_chat(notice).await;
+            self.add_log(
+                LogLevel::Warn,
+                format!(
+                    "Pedido de @{} movido para Precisa de atenção ({}): {}",
+                    sidelined.item.requested_by, reason, sidelined.reason
+                ),
+            )
+            .await;
+            if sidelined.explicit_restricted {
+                self.raise_alert(crate::models::Alert {
+                    id: "apple-content-restriction".to_string(),
+                    tone: crate::models::AlertTone::Warn,
+                    title: "Apple Music recusou faixa por restrição de conteúdo".to_string(),
+                    detail: sidelined.reason.clone(),
+                    action: None,
+                })
+                .await;
             }
         }
 
-        if changed {
+        if let Some((title, detail)) = &outcome.dispatched {
+            self.add_log(
+                LogLevel::Info,
+                format!("Auto-fila enviou \"{title}\" ({reason}): {detail}"),
+            )
+            .await;
+        } else if let Some((title, detail)) = &outcome.player_unavailable {
+            self.add_log(
+                LogLevel::Warn,
+                format!("Auto-fila aguardando player para \"{title}\" ({reason}): {detail}"),
+            )
+            .await;
+        }
+
+        if outcome.changed {
             let _ = self.save_persisted().await;
             self.emit_state().await;
         }
@@ -705,11 +723,11 @@ impl AppContext {
         let request = {
             let persisted = self.persisted.read().await;
             let Some(request) = persisted.queue.first().cloned() else {
-                anyhow::bail!("No request is ready to dispatch.");
+                anyhow::bail!("Nenhum pedido pronto na fila.");
             };
 
             if request.track.is_none() || request.requires_manual_review {
-                anyhow::bail!("The front request still needs a matched Apple Music track.");
+                anyhow::bail!("O pedido atual precisa de revisão em Precisa de atenção.");
             }
 
             if !matches!(
@@ -718,7 +736,7 @@ impl AppContext {
                     | QueueHandoffState::ReadyToSend
                     | QueueHandoffState::FailedDispatch
             ) {
-                anyhow::bail!("The front request cannot be dispatched right now.");
+                anyhow::bail!("O pedido atual não pode ser enviado agora.");
             }
 
             request
@@ -732,34 +750,52 @@ impl AppContext {
             Err(error) => (false, error.to_string()),
         };
 
-        let is_content_restricted = !ok && is_content_restriction_error(&detail, track.explicit);
-        if is_content_restricted {
-            let clear_note = format!(
-                "O Apple Music recusou tocar \"{}\" — {} por restrição de conteúdo na sua conta (faixa explícita/classificação etária). Verifique as restrições de conteúdo da conta Apple ou escolha outra versão.",
-                track.title, track.artist_name
-            );
-            {
+        if !ok && !is_player_unavailable_error(&detail) {
+            let is_content_restricted = is_content_restriction_error(&detail, track.explicit);
+            let clear_note = if is_content_restricted {
+                format!(
+                    "O Apple Music recusou tocar \"{}\" — {} por restrição de conteúdo na sua conta (faixa explícita/classificação etária). Escolha outra versão ou remova.",
+                    track.title, track.artist_name
+                )
+            } else {
+                format!(
+                    "Não foi possível tocar \"{}\" — {} no Apple Music ({detail}). Escolha outra versão ou remova.",
+                    track.title, track.artist_name
+                )
+            };
+
+            let sidelined = {
                 let mut persisted = self.persisted.write().await;
-                if let Some(item) = persisted.queue.iter_mut().find(|item| item.id == request.id) {
-                    item.resolution = ResolutionStatus::ManualReview;
-                    item.requires_manual_review = true;
-                    item.explicit_restricted = true;
-                    item.handoff_state = QueueHandoffState::ManualReview;
-                    item.handoff_note = Some(clear_note.clone());
-                    item.handoff_updated_at = Some(crate::models::now_iso());
-                }
-            }
+                let PersistedState {
+                    queue,
+                    needs_attention,
+                    ..
+                } = &mut *persisted;
+                sideline_item_to_attention(
+                    queue,
+                    needs_attention,
+                    &request.id,
+                    clear_note.clone(),
+                    is_content_restricted,
+                )
+            };
             let _ = self.save_persisted().await;
             self.add_log(LogLevel::Warn, clear_note.clone()).await;
-            self.raise_alert(crate::models::Alert {
-                id: "apple-content-restriction".to_string(),
-                tone: crate::models::AlertTone::Warn,
-                title: "Apple Music recusou faixa por restrição de conteúdo".to_string(),
-                detail: clear_note.clone(),
-                action: None,
-            })
-            .await;
+            if let Some(item) = sidelined {
+                self.send_chat(format_attention_chat_notice(&item)).await;
+            }
+            if is_content_restricted {
+                self.raise_alert(crate::models::Alert {
+                    id: "apple-content-restriction".to_string(),
+                    tone: crate::models::AlertTone::Warn,
+                    title: "Apple Music recusou faixa por restrição de conteúdo".to_string(),
+                    detail: clear_note.clone(),
+                    action: None,
+                })
+                .await;
+            }
             self.emit_state().await;
+            self.ensure_queue_progress("failed manual dispatch").await;
             anyhow::bail!(clear_note);
         }
 
@@ -802,42 +838,35 @@ impl AppContext {
         let target_id = if let Some(request_id) = payload.request_id.clone() {
             request_id
         } else {
-            self.persisted
-                .read()
-                .await
-                .queue
+            let persisted = self.persisted.read().await;
+            persisted
+                .needs_attention
                 .first()
+                .or_else(|| persisted.queue.first())
                 .map(|item| item.id.clone())
-                .ok_or_else(|| anyhow!("No request is available to approve."))?
+                .ok_or_else(|| anyhow!("Nenhum pedido disponível para aprovar."))?
         };
 
-        {
+        let restored = {
             let mut persisted = self.persisted.write().await;
-            let item = persisted
-                .queue
-                .iter_mut()
-                .find(|item| item.id == target_id)
-                .ok_or_else(|| anyhow!("The selected request no longer exists."))?;
+            let PersistedState {
+                queue,
+                needs_attention,
+                ..
+            } = &mut *persisted;
+            restore_item_from_attention(queue, needs_attention, &target_id, payload.track.clone())?
+        };
 
-            if let Some(track) = payload.track.clone() {
-                item.track = Some(track.clone());
-                item.resolution = ResolutionStatus::Matched;
-                item.resolved_track_url = Some(track.url.clone());
-                item.match_confidence = Some(queue_engine::estimate_match_confidence(
-                    &item.query,
-                    &track.title,
-                    &track.artist_name,
-                ));
-            }
-
-            if item.track.is_none() {
-                anyhow::bail!("Approve requires a matched Apple Music track.");
-            }
-
-            item.requires_manual_review = false;
-            item.handoff_state = QueueHandoffState::ReadyToSend;
-            item.handoff_note = Some("Matched and ready to dispatch into Apple Music.".to_string());
-            item.handoff_updated_at = Some(crate::models::now_iso());
+        if let Some(track) = restored.track.as_ref() {
+            self.record_accepted_request(&restored, track).await;
+            self.add_log(
+                LogLevel::Info,
+                format!(
+                    "Versão corrigida para @{}: \"{}\" — {} voltou para a fila.",
+                    restored.requested_by, track.title, track.artist_name
+                ),
+            )
+            .await;
         }
 
         self.save_persisted().await?;
@@ -847,23 +876,28 @@ impl AppContext {
     }
 
     pub async fn send_request_to_manual_review(self: &Arc<Self>, id: &str) -> Result<AppState> {
-        {
+        let sidelined = {
             let mut persisted = self.persisted.write().await;
-            let item = persisted
-                .queue
-                .iter_mut()
-                .find(|item| item.id == id)
-                .ok_or_else(|| anyhow!("The selected request no longer exists."))?;
-            item.resolution = ResolutionStatus::ManualReview;
-            item.requires_manual_review = true;
-            item.handoff_state = QueueHandoffState::ManualReview;
-            item.handoff_note =
-                Some("Manual review requested before this can be sent.".to_string());
-            item.handoff_updated_at = Some(crate::models::now_iso());
-        }
+            let PersistedState {
+                queue,
+                needs_attention,
+                ..
+            } = &mut *persisted;
+            sideline_item_to_attention(
+                queue,
+                needs_attention,
+                id,
+                "Movido manualmente para Precisa de atenção.".to_string(),
+                false,
+            )
+            .ok_or_else(|| anyhow!("O pedido selecionado não existe mais na fila."))?
+        };
 
+        self.withdraw_from_player(&sidelined).await;
+        self.send_chat(format_attention_chat_notice(&sidelined)).await;
         self.save_persisted().await?;
         self.emit_state().await;
+        self.ensure_queue_progress("moved to needs attention").await;
         Ok(self.snapshot().await)
     }
 
@@ -898,7 +932,12 @@ impl AppContext {
     pub async fn find_request(&self, request_id: Option<&str>) -> Option<QueueItem> {
         let persisted = self.persisted.read().await;
         match request_id {
-            Some(id) => persisted.queue.iter().find(|item| item.id == id).cloned(),
+            Some(id) => persisted
+                .queue
+                .iter()
+                .find(|item| item.id == id)
+                .or_else(|| persisted.needs_attention.iter().find(|item| item.id == id))
+                .cloned(),
             None => persisted.queue.first().cloned(),
         }
     }
@@ -1002,3 +1041,448 @@ pub(crate) fn is_content_restriction_error(detail: &str, track_is_explicit: bool
         || lower.contains("content restrict")
         || (track_is_explicit && lower.contains("not authorized to play"))
 }
+
+/// Errors caused by the player window/session itself not being ready yet
+/// (rather than the requested track being invalid/unplayable). When these occur,
+/// we keep the track waiting in the queue instead of dumping the whole queue.
+pub(crate) fn is_player_unavailable_error(detail: &str) -> bool {
+    let lower = detail.to_lowercase();
+    lower.contains("musickit is not ready")
+        || lower.contains("not signed in to apple music")
+        || lower.contains("player window")
+        || lower.contains("not open")
+        || lower.contains("disconnected")
+}
+
+pub(crate) fn format_attention_chat_notice(item: &QueueItem) -> String {
+    let label = item
+        .track
+        .as_ref()
+        .map(|t| format!("{} — {}", t.title, t.artist_name))
+        .unwrap_or_else(|| item.query.clone());
+    if item.explicit_restricted {
+        format!(
+            "@{} não consegui tocar \"{label}\" por restrição de conteúdo na conta Apple Music. Movi para \"Precisa de atenção\" para o streamer escolher outra versão e segui para a próxima da fila.",
+            item.requested_by
+        )
+    } else {
+        format!(
+            "@{} não consegui tocar \"{label}\". Movi para \"Precisa de atenção\" para o streamer escolher outra versão ou remover, e segui para a próxima da fila.",
+            item.requested_by
+        )
+    }
+}
+
+pub(crate) fn sideline_item_to_attention(
+    queue: &mut Vec<QueueItem>,
+    needs_attention: &mut Vec<QueueItem>,
+    id: &str,
+    note: String,
+    explicit_restricted: bool,
+) -> Option<QueueItem> {
+    let pos = queue.iter().position(|item| item.id == id)?;
+    let mut item = queue.remove(pos);
+    item.resolution = ResolutionStatus::ManualReview;
+    item.requires_manual_review = true;
+    item.explicit_restricted = explicit_restricted;
+    item.handoff_state = QueueHandoffState::ManualReview;
+    item.handoff_note = Some(note);
+    item.handoff_updated_at = Some(crate::models::now_iso());
+    needs_attention.retain(|existing| existing.id != item.id);
+    needs_attention.push(item.clone());
+    Some(item)
+}
+
+pub(crate) fn restore_item_from_attention(
+    queue: &mut Vec<QueueItem>,
+    needs_attention: &mut Vec<QueueItem>,
+    target_id: &str,
+    track: Option<crate::models::TrackMatch>,
+) -> Result<QueueItem> {
+    let mut item = if let Some(pos) = needs_attention.iter().position(|i| i.id == target_id) {
+        needs_attention.remove(pos)
+    } else if let Some(pos) = queue.iter().position(|i| i.id == target_id) {
+        queue.remove(pos)
+    } else {
+        anyhow::bail!("O pedido selecionado não existe mais.");
+    };
+
+    if let Some(chosen) = track {
+        item.track = Some(chosen.clone());
+        item.resolution = ResolutionStatus::Matched;
+        item.resolved_track_url = Some(chosen.url.clone());
+        item.match_confidence = Some(queue_engine::estimate_match_confidence(
+            &item.query,
+            &chosen.title,
+            &chosen.artist_name,
+        ));
+    }
+
+    if item.track.is_none() {
+        anyhow::bail!("Escolha uma faixa do Apple Music para recolocar na fila.");
+    }
+
+    item.requires_manual_review = false;
+    item.explicit_restricted = false;
+    item.handoff_state = QueueHandoffState::ReadyToSend;
+    item.handoff_note = Some("Versão corrigida e recolocada na fila.".to_string());
+    item.handoff_updated_at = Some(crate::models::now_iso());
+
+    queue_engine::insert_with_priority(queue, item.clone());
+    Ok(item)
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SidelinedNotice {
+    pub item: QueueItem,
+    pub reason: String,
+    pub explicit_restricted: bool,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct QueueAdvanceOutcome {
+    pub changed: bool,
+    pub sidelined: Vec<SidelinedNotice>,
+    pub dispatched: Option<(String, String)>,
+    pub player_unavailable: Option<(String, String)>,
+}
+
+/// Advances the active queue without ever letting an invalid or failing song
+/// block the songs behind it. Any front item that lacks a valid track, needs
+/// manual review, or fails playback dispatch is removed from `queue`, moved to
+/// `needs_attention`, recorded for chat notification, and the loop immediately
+/// continues to the next playable song in `queue`.
+pub(crate) async fn advance_queue_with<F, Fut>(
+    persisted_lock: &tokio::sync::RwLock<PersistedState>,
+    mut dispatch_fn: F,
+) -> QueueAdvanceOutcome
+where
+    F: FnMut(&str) -> Fut,
+    Fut: std::future::Future<Output = std::result::Result<String, String>>,
+{
+    let mut outcome = QueueAdvanceOutcome::default();
+
+    loop {
+        let candidate = {
+            let mut persisted = persisted_lock.write().await;
+
+            // 1. Drain any invalid/unmatched/manual-review items sitting at the front.
+            while let Some(front) = persisted.queue.first() {
+                let invalid_front = front.track.is_none()
+                    || front.requires_manual_review
+                    || front.resolution == ResolutionStatus::ManualReview
+                    || front.handoff_state == QueueHandoffState::ManualReview
+                    || front.track.as_ref().is_some_and(|t| t.id.trim().is_empty());
+
+                if !invalid_front {
+                    break;
+                }
+
+                let id = front.id.clone();
+                let reason = front.handoff_note.clone().unwrap_or_else(|| {
+                    "Faixa inválida ou sem correspondência automática. Escolha a versão certa ou remova."
+                        .to_string()
+                });
+                let explicit_restricted = front.explicit_restricted;
+                let PersistedState {
+                    queue,
+                    needs_attention,
+                    ..
+                } = &mut *persisted;
+                if let Some(moved) = sideline_item_to_attention(
+                    queue,
+                    needs_attention,
+                    &id,
+                    reason.clone(),
+                    explicit_restricted,
+                ) {
+                    outcome.changed = true;
+                    outcome.sidelined.push(SidelinedNotice {
+                        item: moved,
+                        reason,
+                        explicit_restricted,
+                    });
+                } else {
+                    break;
+                }
+            }
+
+            if !persisted.settings.player.auto_queue {
+                return outcome;
+            }
+
+            let Some(front) = persisted.queue.first().cloned() else {
+                return outcome;
+            };
+
+            if !matches!(
+                front.handoff_state,
+                QueueHandoffState::PendingMatch
+                    | QueueHandoffState::ReadyToSend
+                    | QueueHandoffState::FailedDispatch
+            ) {
+                return outcome;
+            }
+
+            front
+        };
+
+        let Some(track) = candidate.track.clone() else {
+            continue;
+        };
+
+        match dispatch_fn(&track.id).await {
+            Ok(summary) => {
+                let mut persisted = persisted_lock.write().await;
+                if let Some(item) = persisted.queue.iter_mut().find(|i| i.id == candidate.id) {
+                    let now = crate::models::now_iso();
+                    item.handoff_state = QueueHandoffState::SentToPlayer;
+                    item.handoff_note = Some(summary.clone());
+                    item.handoff_updated_at = Some(now.clone());
+                    item.dispatched_at = Some(now);
+                    outcome.changed = true;
+                }
+                outcome.dispatched = Some((track.title, summary));
+                return outcome;
+            }
+            Err(detail) if is_player_unavailable_error(&detail) => {
+                let mut persisted = persisted_lock.write().await;
+                if let Some(item) = persisted.queue.iter_mut().find(|i| i.id == candidate.id) {
+                    item.handoff_state = QueueHandoffState::FailedDispatch;
+                    item.handoff_note = Some(detail.clone());
+                    item.handoff_updated_at = Some(crate::models::now_iso());
+                    outcome.changed = true;
+                }
+                outcome.player_unavailable = Some((track.title, detail));
+                return outcome;
+            }
+            Err(detail) => {
+                let explicit_restricted = is_content_restriction_error(&detail, track.explicit);
+                let clear_note = if explicit_restricted {
+                    format!(
+                        "O Apple Music recusou tocar \"{}\" — {} por restrição de conteúdo na conta. Escolha outra versão ou remova.",
+                        track.title, track.artist_name
+                    )
+                } else {
+                    format!(
+                        "Não foi possível tocar \"{}\" — {} ({detail}). Escolha outra versão ou remova.",
+                        track.title, track.artist_name
+                    )
+                };
+
+                let moved = {
+                    let mut persisted = persisted_lock.write().await;
+                    let PersistedState {
+                        queue,
+                        needs_attention,
+                        ..
+                    } = &mut *persisted;
+                    sideline_item_to_attention(
+                        queue,
+                        needs_attention,
+                        &candidate.id,
+                        clear_note.clone(),
+                        explicit_restricted,
+                    )
+                };
+
+                if let Some(item) = moved {
+                    outcome.changed = true;
+                    outcome.sidelined.push(SidelinedNotice {
+                        item,
+                        reason: clear_note,
+                        explicit_restricted,
+                    });
+                }
+                // Loop continues immediately to dispatch the next song in the queue!
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{QueueTier, TrackMatch};
+
+    fn make_song(idx: usize, user: &str, track_id: &str) -> QueueItem {
+        let track = TrackMatch {
+            id: track_id.to_string(),
+            title: format!("Música {idx}"),
+            artist_name: format!("Artista {idx}"),
+            album_name: "Álbum".to_string(),
+            duration_ms: Some(180_000),
+            url: format!("https://music.apple.com/br/song/{track_id}"),
+            artwork_url: None,
+            explicit: false,
+            is_cleaned: false,
+        };
+        let mut item = queue_engine::build_queue_item_with_tier(
+            user,
+            &format!("musica {idx}"),
+            "twitch",
+            QueueTier::Normal,
+            None,
+            Some(track),
+            Some(0.95),
+        );
+        item.id = format!("q{idx}");
+        item
+    }
+
+    #[tokio::test]
+    async fn six_songs_with_invalid_third_sidelines_third_notifies_chat_and_plays_four_five_six() {
+        let mut initial = PersistedState::default();
+        initial.settings.player.auto_queue = true;
+        initial.queue = vec![
+            make_song(1, "user1", "song-1"),
+            make_song(2, "user2", "song-2"),
+            make_song(3, "user3", "invalid-song-3"),
+            make_song(4, "user4", "song-4"),
+            make_song(5, "user5", "song-5"),
+            make_song(6, "user6", "song-6"),
+        ];
+
+        let state = tokio::sync::RwLock::new(initial);
+        let mut played_order: Vec<String> = Vec::new();
+        let mut chat_notices: Vec<String> = Vec::new();
+
+        // Simulate the full playback lifecycle until the active queue is empty.
+        for _ in 0..10 {
+            let outcome = advance_queue_with(&state, |track_id| {
+                let id = track_id.to_string();
+                async move {
+                    if id == "invalid-song-3" {
+                        Err("Track unavailable in Apple Music catalog".to_string())
+                    } else {
+                        Ok(format!("Queued {id}"))
+                    }
+                }
+            })
+            .await;
+
+            for s in &outcome.sidelined {
+                chat_notices.push(format_attention_chat_notice(&s.item));
+            }
+
+            // Retire the song that was confirmed SentToPlayer (simulating playback start).
+            let mut persisted = state.write().await;
+            if let Some(front) = persisted.queue.first() {
+                if front.handoff_state == QueueHandoffState::SentToPlayer {
+                    let retired = persisted.queue.remove(0);
+                    played_order.push(retired.track.unwrap().id);
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+
+        // Songs 1, 2, 4, 5, 6 MUST all play in order; song 3 MUST NOT block the queue!
+        assert_eq!(
+            played_order,
+            vec!["song-1", "song-2", "song-4", "song-5", "song-6"]
+        );
+
+        let persisted = state.read().await;
+        assert!(persisted.queue.is_empty(), "active queue should be fully drained");
+        assert_eq!(persisted.needs_attention.len(), 1);
+        assert_eq!(persisted.needs_attention[0].id, "q3");
+        assert_eq!(persisted.needs_attention[0].requested_by, "user3");
+        assert_eq!(chat_notices.len(), 1);
+        assert!(chat_notices[0].contains("@user3"));
+        assert!(chat_notices[0].contains("Precisa de atenção"));
+        drop(persisted);
+
+        // Now streamer picks the right version for q3 from "Precisa de atenção" -> it returns to queue and plays!
+        let fixed_track = TrackMatch {
+            id: "song-3-fixed".to_string(),
+            title: "Música 3 (Versão Certa)".to_string(),
+            artist_name: "Artista 3".to_string(),
+            album_name: "Álbum".to_string(),
+            duration_ms: Some(190_000),
+            url: "https://music.apple.com/br/song/song-3-fixed".to_string(),
+            artwork_url: None,
+            explicit: false,
+            is_cleaned: false,
+        };
+        {
+            let mut persisted = state.write().await;
+            let PersistedState {
+                queue,
+                needs_attention,
+                ..
+            } = &mut *persisted;
+            restore_item_from_attention(queue, needs_attention, "q3", Some(fixed_track)).unwrap();
+        }
+
+        let outcome = advance_queue_with(&state, |track_id| {
+            let id = track_id.to_string();
+            async move { Ok(format!("Queued {id}")) }
+        })
+        .await;
+        assert!(outcome.dispatched.is_some());
+        let persisted = state.read().await;
+        assert!(persisted.needs_attention.is_empty());
+        assert_eq!(persisted.queue.len(), 1);
+        assert_eq!(persisted.queue[0].handoff_state, QueueHandoffState::SentToPlayer);
+        assert_eq!(
+            persisted.queue[0].track.as_ref().unwrap().id,
+            "song-3-fixed"
+        );
+    }
+
+    #[tokio::test]
+    async fn unmatched_third_song_in_queue_is_sidelined_and_four_five_six_play() {
+        let mut initial = PersistedState::default();
+        initial.settings.player.auto_queue = true;
+        let mut unmatched = queue_engine::build_queue_item_with_tier(
+            "user3",
+            "musica inexistente",
+            "twitch",
+            QueueTier::Normal,
+            None,
+            None,
+            None,
+        );
+        unmatched.id = "q3".to_string();
+
+        initial.queue = vec![
+            make_song(1, "user1", "song-1"),
+            make_song(2, "user2", "song-2"),
+            unmatched,
+            make_song(4, "user4", "song-4"),
+            make_song(5, "user5", "song-5"),
+            make_song(6, "user6", "song-6"),
+        ];
+
+        let state = tokio::sync::RwLock::new(initial);
+        let mut played = Vec::new();
+        for _ in 0..10 {
+            let _ = advance_queue_with(&state, |id| {
+                let id = id.to_string();
+                async move { Ok(format!("ok:{id}")) }
+            })
+            .await;
+            let mut persisted = state.write().await;
+            if persisted
+                .queue
+                .first()
+                .is_some_and(|i| i.handoff_state == QueueHandoffState::SentToPlayer)
+            {
+                let item = persisted.queue.remove(0);
+                played.push(item.track.unwrap().id);
+            } else {
+                break;
+            }
+        }
+
+        assert_eq!(played, vec!["song-1", "song-2", "song-4", "song-5", "song-6"]);
+        let persisted = state.read().await;
+        assert!(persisted.queue.is_empty());
+        assert_eq!(persisted.needs_attention.len(), 1);
+        assert_eq!(persisted.needs_attention[0].id, "q3");
+    }
+}
+

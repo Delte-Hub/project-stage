@@ -313,6 +313,7 @@ export type AuthSummary = {
 export type AppState = {
   settings: AppSettings
   queue: QueueItem[]
+  needsAttention: QueueItem[]
   paidRequests: PaidRequest[]
   readyRequest: QueueItem | null
   logs: LogEntry[]

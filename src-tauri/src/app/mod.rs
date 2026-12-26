@@ -336,6 +336,7 @@ impl AppContext {
         AppState {
             settings: persisted.settings.clone(),
             queue: persisted.queue.clone(),
+            needs_attention: persisted.needs_attention.clone(),
             paid_requests: persisted.paid_requests.clone(),
             ready_request,
             logs: persisted.logs.iter().take(80).cloned().collect(),
@@ -354,11 +355,12 @@ impl AppContext {
             history_count,
             stats: AppStats {
                 total_requests: persisted.queue.len(),
-                unresolved_requests: persisted
-                    .queue
-                    .iter()
-                    .filter(|item| item.track.is_none())
-                    .count(),
+                unresolved_requests: persisted.needs_attention.len()
+                    + persisted
+                        .queue
+                        .iter()
+                        .filter(|item| item.track.is_none())
+                        .count(),
                 matched_requests,
                 connected_since: runtime.bot_status.last_event_at.clone(),
             },

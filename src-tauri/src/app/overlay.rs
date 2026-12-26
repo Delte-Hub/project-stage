@@ -237,6 +237,7 @@ impl AppContext {
             "nowArtist": runtime.probe.artist,
             "nowRequestedBy": req.as_ref().map(|r| &r.requested_by),
             "paidRequests": persisted.paid_requests,
+            "needsAttention": persisted.needs_attention,
             "queue": persisted.queue,
         });
         Ok(payload.to_string())
@@ -271,10 +272,28 @@ impl AppContext {
                 self.dismiss_paid_request(id).await;
                 CommandResult::ok("Pedido pago dispensado.")
             }
-            "removeQueue" => {
+            "approveAttention" => {
+                let id = payload["id"].as_str().unwrap_or("").to_string();
+                let track: Option<crate::models::TrackMatch> =
+                    serde_json::from_value(payload["track"].clone()).ok();
+                if id.is_empty() || track.is_none() {
+                    return CommandResult::error("Faixa ou pedido inválido.");
+                }
+                match self
+                    .approve_request(crate::models::ApproveRequestPayload {
+                        request_id: Some(id),
+                        track,
+                    })
+                    .await
+                {
+                    Ok(_) => CommandResult::ok("Versão escolhida e recolocada na fila."),
+                    Err(e) => CommandResult::error(e.to_string()),
+                }
+            }
+            "removeQueue" | "removeAttention" => {
                 let id = payload["id"].as_str().unwrap_or("");
                 self.remove_request(id).await;
-                CommandResult::ok("Pedido removido da fila.")
+                CommandResult::ok("Pedido removido.")
             }
             _ => CommandResult::error("Ação desconhecida no Dock."),
         }

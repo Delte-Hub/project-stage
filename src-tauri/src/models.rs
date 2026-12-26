@@ -767,6 +767,9 @@ pub struct RetrospectiveReport {
 pub struct PersistedState {
     pub settings: AppSettings,
     pub queue: Vec<QueueItem>,
+    /// Requests that failed playback/matching or need manual attention,
+    /// kept separate from `queue` so the active queue never stalls.
+    pub needs_attention: Vec<QueueItem>,
     pub paid_requests: Vec<PaidRequest>,
     pub logs: Vec<LogEntry>,
     /// Signed-in Twitch accounts. Tokens are encrypted on disk and never
@@ -867,6 +870,7 @@ pub struct PendingSignIn {
 pub struct AppState {
     pub settings: AppSettings,
     pub queue: Vec<QueueItem>,
+    pub needs_attention: Vec<QueueItem>,
     pub paid_requests: Vec<PaidRequest>,
     pub ready_request: Option<QueueItem>,
     pub logs: Vec<LogEntry>,
