@@ -535,6 +535,28 @@
     artists.forEach((a, idx) => {
       const row = el('div', 'simple-row')
       row.appendChild(el('span', 'rank-num', String(idx + 1)))
+      if (isSafeImg(a.artworkUrl)) {
+        const img = el('img', 'mini-art')
+        img.style.borderRadius = '50%'
+        img.style.width = '28px'
+        img.style.height = '28px'
+        img.src = a.artworkUrl
+        img.alt = ''
+        img.onerror = () => {
+          const fb = el('div', 'mini-art-fallback', '♪')
+          fb.style.borderRadius = '50%'
+          fb.style.width = '28px'
+          fb.style.height = '28px'
+          img.replaceWith(fb)
+        }
+        row.appendChild(img)
+      } else {
+        const fb = el('div', 'mini-art-fallback', '♪')
+        fb.style.borderRadius = '50%'
+        fb.style.width = '28px'
+        fb.style.height = '28px'
+        row.appendChild(fb)
+      }
       const txt = el('div', 'row-text')
       txt.appendChild(el('div', 'row-primary', a.label || ''))
       row.appendChild(txt)
@@ -551,6 +573,30 @@
     requesters.forEach((r, idx) => {
       const row = el('div', 'simple-row')
       row.appendChild(el('span', 'rank-num', String(idx + 1)))
+      const initial = (r.label || '?').slice(0, 1).toUpperCase()
+      if (isSafeImg(r.artworkUrl)) {
+        const img = el('img', 'mini-art')
+        img.style.borderRadius = '50%'
+        img.style.width = '28px'
+        img.style.height = '28px'
+        img.style.borderColor = 'rgba(143, 240, 255, 0.55)'
+        img.src = r.artworkUrl
+        img.alt = ''
+        img.onerror = () => {
+          const fb = el('div', 'mini-art-fallback', initial)
+          fb.style.borderRadius = '50%'
+          fb.style.width = '28px'
+          fb.style.height = '28px'
+          img.replaceWith(fb)
+        }
+        row.appendChild(img)
+      } else {
+        const fb = el('div', 'mini-art-fallback', initial)
+        fb.style.borderRadius = '50%'
+        fb.style.width = '28px'
+        fb.style.height = '28px'
+        row.appendChild(fb)
+      }
       const txt = el('div', 'row-text')
       txt.appendChild(el('div', 'row-primary', '@' + (r.label || '')))
       row.appendChild(txt)

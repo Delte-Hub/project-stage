@@ -11,6 +11,7 @@ function mockCanvasContext() {
     fillRect: vi.fn(),
     beginPath: vi.fn(),
     moveTo: vi.fn(),
+    arc: vi.fn(),
     arcTo: vi.fn(),
     quadraticCurveTo: vi.fn(),
     closePath: vi.fn(),

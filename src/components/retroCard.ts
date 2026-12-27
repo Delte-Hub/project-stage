@@ -132,7 +132,13 @@ function clipText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number)
 function drawRankingSection(
   ctx: CanvasRenderingContext2D,
   heading: string,
-  items: Array<{ primary: string; secondary: string; count: number }>,
+  items: Array<{
+    primary: string
+    secondary: string
+    count: number
+    image?: HTMLImageElement | null
+    fallbackChar?: string
+  }>,
   x: number,
   y: number,
   w: number,
@@ -160,20 +166,53 @@ function drawRankingSection(
     const rowY = y + 84 + idx * 48
     ctx.font = '800 20px Montserrat, sans-serif'
     ctx.fillStyle = '#8ff0ff'
-    ctx.fillText(String(idx + 1), x + 24, rowY)
+    ctx.fillText(String(idx + 1), x + 22, rowY)
+
+    // Circular avatar/artist image (32x32)
+    const avSize = 32
+    const avX = x + 50
+    const avY = rowY - 23
+    ctx.save()
+    ctx.beginPath()
+    ctx.arc(avX + avSize / 2, avY + avSize / 2, avSize / 2, 0, Math.PI * 2)
+    ctx.closePath()
+    ctx.clip()
+    if (item.image) {
+      ctx.drawImage(item.image, avX, avY, avSize, avSize)
+    } else {
+      const ph = ctx.createLinearGradient(avX, avY, avX + avSize, avY + avSize)
+      ph.addColorStop(0, 'rgba(143, 168, 255, 0.36)')
+      ph.addColorStop(1, 'rgba(255, 194, 236, 0.24)')
+      ctx.fillStyle = ph
+      ctx.fillRect(avX, avY, avSize, avSize)
+      ctx.font = '800 14px Montserrat, sans-serif'
+      ctx.fillStyle = '#8ff0ff'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(item.fallbackChar || '★', avX + avSize / 2, avY + avSize / 2 + 1)
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'alphabetic'
+    }
+    ctx.restore()
+    ctx.beginPath()
+    ctx.arc(avX + avSize / 2, avY + avSize / 2, avSize / 2, 0, Math.PI * 2)
+    ctx.lineWidth = 1.5
+    ctx.strokeStyle = 'rgba(143, 240, 255, 0.55)'
+    ctx.stroke()
 
     const countText = `${item.count}x`
     ctx.font = '700 18px Montserrat, sans-serif'
     const countW = ctx.measureText(countText).width
 
-    ctx.font = '700 19px Montserrat, sans-serif'
+    ctx.font = '700 18px Montserrat, sans-serif'
     ctx.fillStyle = '#f7f6ff'
-    const clipped = clipText(ctx, item.primary, w - 104 - countW)
-    ctx.fillText(clipped, x + 56, rowY)
+    const textX = avX + avSize + 12
+    const clipped = clipText(ctx, item.primary, w - (textX - x) - 34 - countW)
+    ctx.fillText(clipped, textX, rowY)
 
     ctx.font = '700 18px Montserrat, sans-serif'
     ctx.fillStyle = '#c9beff'
-    ctx.fillText(countText, x + w - 24 - countW, rowY)
+    ctx.fillText(countText, x + w - 22 - countW, rowY)
   })
 
   return y + boxH
@@ -279,9 +318,15 @@ export async function renderCrystalCardPng(report: RetrospectiveReport): Promise
     return canvas.toDataURL('image/png')
   }
 
-  // Preload up to 5 track artworks safely (no CORS taint)
+  // Preload up to 5 track, artist, and Twitch requester artworks safely (no CORS taint)
   const top5 = report.topTracks.slice(0, 5)
-  const artworks = await Promise.all(top5.map((t) => loadImageForCanvas(t.artworkUrl)))
+  const topArtists = report.topArtists.slice(0, 5)
+  const topRequesters = report.topRequesters.slice(0, 5)
+  const [artworks, artistArtworks, requesterArtworks] = await Promise.all([
+    Promise.all(top5.map((t) => loadImageForCanvas(t.artworkUrl))),
+    Promise.all(topArtists.map((a) => loadImageForCanvas(a.artworkUrl))),
+    Promise.all(topRequesters.map((r) => loadImageForCanvas(r.artworkUrl))),
+  ])
 
   // #1 Hero highlight card
   const hero = top5[0]
@@ -365,13 +410,19 @@ export async function renderCrystalCardPng(report: RetrospectiveReport): Promise
     ctx.fillText(countText, width - 118 - countW, rowTop + 32)
   })
 
-  // Top Artistas + Quem mais pediu side by side
+  // Top Artistas + Quem mais pediu side by side (with circular artist & Twitch avatars)
   const colsY = top5Y + top5H + 22
   const colW = (width - 184 - 22) / 2
   drawRankingSection(
     ctx,
     'TOP ARTISTAS',
-    report.topArtists.map((a) => ({ primary: a.label, secondary: '', count: a.count })),
+    topArtists.map((a, idx) => ({
+      primary: a.label,
+      secondary: '',
+      count: a.count,
+      image: artistArtworks[idx],
+      fallbackChar: '♪',
+    })),
     92,
     colsY,
     colW,
@@ -380,7 +431,13 @@ export async function renderCrystalCardPng(report: RetrospectiveReport): Promise
   drawRankingSection(
     ctx,
     'QUEM MAIS PEDIU',
-    report.topRequesters.map((r) => ({ primary: `@${r.label}`, secondary: '', count: r.count })),
+    topRequesters.map((r, idx) => ({
+      primary: `@${r.label}`,
+      secondary: '',
+      count: r.count,
+      image: requesterArtworks[idx],
+      fallbackChar: r.label.slice(0, 1).toUpperCase() || '@',
+    })),
     92 + colW + 22,
     colsY,
     colW,

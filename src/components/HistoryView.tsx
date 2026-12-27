@@ -5,6 +5,7 @@ import {
   getHistory,
   getRanking,
   getRetrospective,
+  saveRetrospectivePng,
   setRetrospectiveOverlay,
 } from '../tauri'
 import type {
@@ -77,15 +78,24 @@ export function HistoryView({ store, state }: { store: AppStore; state: AppState
     setExporting(true)
     try {
       const dataUrl = await renderCrystalCardPng(report)
-      const link = document.createElement('a')
-      link.href = dataUrl
-      const slug =
-        report.kind === 'monthly'
-          ? `retrospectiva-${STREAMER_NAME.toLowerCase()}-${report.year}-${String(report.month ?? 1).padStart(2, '0')}.png`
-          : `retrospectiva-${STREAMER_NAME.toLowerCase()}-${report.year}.png`
-      link.download = slug
-      link.click()
-      store.setNotice(`Card PNG exportado: ${slug}`)
+      try {
+        const savedPath = await saveRetrospectivePng(
+          report.year,
+          report.kind === 'monthly' ? (report.month ?? month) : null,
+          dataUrl,
+        )
+        store.setNotice(`Card PNG salvo em: ${savedPath}`)
+      } catch {
+        const link = document.createElement('a')
+        link.href = dataUrl
+        const slug =
+          report.kind === 'monthly'
+            ? `retrospectiva-${STREAMER_NAME.toLowerCase()}-${report.year}-${String(report.month ?? 1).padStart(2, '0')}.png`
+            : `retrospectiva-${STREAMER_NAME.toLowerCase()}-${report.year}.png`
+        link.download = slug
+        link.click()
+        store.setNotice(`Card PNG exportado: ${slug}`)
+      }
     } catch (error) {
       store.setNotice(error instanceof Error ? error.message : 'Falha ao gerar Card PNG.')
     } finally {

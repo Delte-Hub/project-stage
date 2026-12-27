@@ -210,7 +210,7 @@ jobs:
             release/portable/windows-smoke-test.log
           retention-days: 30
 
-      - name: Publish signed GitHub Pre-Release (on v* tags)
+      - name: Publish signed GitHub Release (on v* tags)
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
@@ -225,16 +225,15 @@ jobs:
             throw "FATAL: Signed release requires $sig (missing PROJECT_STAGE_SIGNING_KEY_PEM secret)."
           }
           $notes = @(
-            "### Project Stage $tag (Pré-lançamento — Windows MSVC)",
+            "### Project Stage $tag (Windows MSVC — Produção)",
             '',
-            '- **Download direto (sem precisar descompactar):** clique em **ProjectStage.exe** abaixo e coloque numa pasta com permissão de escrita.',
-            '- **Ou pacote portátil completo:** baixe **ProjectStage-Windows-Portable.zip** (ZIP padrão sem senha).',
-            '- **Pré-lançamento:** o atualizador automático do app não oferece esta versão até você marcar como final no GitHub.'
+            '- **Atualização com 1 clique:** clique no botão **Atualizar** no topo do app (ou **Ajuda → Verificar agora**) para atualizar automaticamente mantendo seus dados.',
+            '- **Download direto:** clique em **ProjectStage.exe** abaixo ou baixe **ProjectStage-Windows-Portable.zip** (ZIP padrão sem senha).'
           ) -join "`n"
 
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag $exe $zip $sig --clobber
           } else {
-            gh release create $tag $exe $zip $sig --prerelease --title "Project Stage $tag (Pré-lançamento)" --notes $notes
+            gh release create $tag $exe $zip $sig --title "Project Stage $tag" --notes $notes
           }

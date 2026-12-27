@@ -207,6 +207,14 @@ export async function fetchArtworkDataUrl(url: string) {
   return invoke<string | null>('fetch_artwork_data_url', { url })
 }
 
+export async function saveRetrospectivePng(
+  year: number,
+  month: number | null,
+  pngDataUrl: string,
+) {
+  return invoke<string>('save_retrospective_png', { year, month, pngDataUrl })
+}
+
 export async function getControlToken() {
   return invoke<string>('get_control_token')
 }

@@ -1101,7 +1101,44 @@ impl AppContext {
         year: i32,
         month: Option<u32>,
     ) -> crate::models::RetrospectiveReport {
-        self.history.lock().await.retrospective(kind, year, month)
+        let mut report = self.history.lock().await.retrospective(kind, year, month);
+        let apple_settings = self.current_settings().await.apple_music;
+
+        // 1) Pull Twitch profile avatars for "Quem mais pediu" (cached via Helix /users).
+        for requester in &mut report.top_requesters {
+            if requester.artwork_url.is_none() {
+                requester.artwork_url = self.resolve_twitch_avatar(&requester.label).await;
+            }
+        }
+
+        // 2) Fill in missing album covers for Top 5 tracks from Apple Music catalog.
+        for track in &mut report.top_tracks {
+            if track.artwork_url.is_none() {
+                let q = if track.secondary.trim().is_empty() {
+                    track.label.clone()
+                } else {
+                    format!("{} - {}", track.label, track.secondary)
+                };
+                if let Ok(Some(found)) = self.apple_catalog.search_top_track(&q, &apple_settings).await {
+                    track.artwork_url = found.artwork_url;
+                }
+            }
+        }
+
+        // 3) Fill in missing artist images for Top Artistas from Apple Music catalog.
+        for artist in &mut report.top_artists {
+            if artist.artwork_url.is_none() {
+                if let Ok(Some(found)) = self
+                    .apple_catalog
+                    .search_top_track(&artist.label, &apple_settings)
+                    .await
+                {
+                    artist.artwork_url = found.artwork_url;
+                }
+            }
+        }
+
+        report
     }
 }
 

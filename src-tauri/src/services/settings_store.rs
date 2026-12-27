@@ -6,19 +6,31 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     models::{
-        compact_log_message, AppSettings, LegacyImportStatus, LogEntry, PersistedState,
-        QueueHandoffState, QueueItem, StorageInfo, StorageMode, TrackMatch,
+        compact_log_message, AppSettings, AuthState, LegacyImportStatus, LogEntry, PersistedState,
+        QueueHandoffState, QueueItem, SecretVault, StorageInfo, StorageMode, TrackMatch,
     },
     services::secret_store,
 };
 
+/// Per-PC DPAPI-encrypted credentials stored outside the OneDrive portable folder
+/// (in `%LOCALAPPDATA%\ProjectStage\credentials.json`) so syncing `data/state.json`
+/// and `data/history.json` across two PCs via OneDrive never logs either PC out.
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct LocalCredentials {
+    auth: AuthState,
+    legacy_oauth_token: String,
+    secrets: SecretVault,
+}
+
 pub struct SettingsStore {
     pub data_dir: PathBuf,
     pub state_file: PathBuf,
+    pub credentials_file: PathBuf,
     pub diagnostics_dir: PathBuf,
     pub runtime_log_file: PathBuf,
     pub storage: StorageInfo,
@@ -30,17 +42,40 @@ pub struct SettingsStore {
 pub struct StateTarget {
     data_dir: PathBuf,
     state_file: PathBuf,
+    credentials_file: PathBuf,
 }
 
 impl StateTarget {
-    /// Writes state atomically: a temp file is written and flushed to disk,
-    /// then renamed over the real file (an atomic replace on NTFS). A crash
-    /// mid-save leaves either the old file or the new one — never a truncated
-    /// mix, which previously wiped every setting on the next launch.
+    /// Writes portable state atomically to `data/state.json` (safe for OneDrive
+    /// sync across PCs — zero machine-bound DPAPI secrets) and writes per-PC
+    /// DPAPI-encrypted credentials atomically to `credentials.json`.
     pub fn save(&self, state: &PersistedState) -> Result<()> {
         fs::create_dir_all(&self.data_dir)?;
+
+        // 1) Save per-PC DPAPI-encrypted credentials locally (outside OneDrive).
+        let mut creds = LocalCredentials {
+            auth: state.auth.clone(),
+            legacy_oauth_token: state.settings.twitch.oauth_token.clone(),
+            secrets: state.secrets.clone(),
+        };
+        protect_local_credentials(&mut creds);
+        if let Some(parent) = self.credentials_file.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let cred_bytes = serde_json::to_vec_pretty(&creds)?;
+        let cred_tmp = self.credentials_file.with_extension("json.tmp");
+        {
+            let mut file = fs::File::create(&cred_tmp)?;
+            file.write_all(&cred_bytes)?;
+            file.sync_all()?;
+        }
+        fs::rename(&cred_tmp, &self.credentials_file)?;
+
+        // 2) Save portable, credential-free state to data/state.json (OneDrive-safe).
         let mut on_disk = state.clone();
-        protect_secrets(&mut on_disk);
+        on_disk.auth = AuthState::default();
+        on_disk.settings.twitch.oauth_token.clear();
+        on_disk.secrets = SecretVault::default();
         let bytes = serde_json::to_vec_pretty(&on_disk)?;
         let temp = self.state_file.with_extension("json.tmp");
         {
@@ -65,7 +100,7 @@ impl SettingsStore {
         let (data_dir, mode, warning) = if is_writable_dir(&portable_dir) {
             (portable_dir, StorageMode::Portable, None)
         } else {
-            let fallback_base = dirs::data_local_dir().unwrap_or(executable_dir);
+            let fallback_base = dirs::data_local_dir().unwrap_or_else(|| executable_dir.clone());
             let fallback_dir = fallback_base.join(crate::branding::APP_NAME);
             fs::create_dir_all(&fallback_dir)?;
             (
@@ -78,11 +113,18 @@ impl SettingsStore {
             )
         };
 
+        let local_creds_dir = dirs::data_local_dir()
+            .unwrap_or_else(|| data_dir.clone())
+            .join("ProjectStage");
+        let _ = fs::create_dir_all(&local_creds_dir);
+        let credentials_file = local_creds_dir.join("credentials.json");
+
         let diagnostics_dir = data_dir.join("diagnostics");
         fs::create_dir_all(&diagnostics_dir)?;
 
         let store = Self {
             state_file: data_dir.join("state.json"),
+            credentials_file,
             runtime_log_file: diagnostics_dir.join("runtime.log"),
             storage: StorageInfo {
                 mode,
@@ -101,55 +143,66 @@ impl SettingsStore {
         self.state_file.with_extension("json.bak")
     }
 
-    /// Loads persisted state, recovering from a damaged file instead of
-    /// silently resetting.
+    /// Loads persisted state, merging per-PC local credentials and migrating
+    /// legacy inline credentials automatically so OneDrive sync never logs out
+    /// another PC.
     pub fn load_persisted_state(&mut self) -> PersistedState {
-        if !self.state_file.exists() {
-            let mut fresh = PersistedState::default();
-            ensure_control_token(&mut fresh);
-            return fresh;
-        }
-
-        if let Some((mut state, secrets_readable)) = read_state_file(&self.state_file) {
+        let mut state = if !self.state_file.exists() {
+            PersistedState::default()
+        } else if let Some((loaded, legacy_secrets_readable)) = read_state_file(&self.state_file) {
             // Known-good: refresh the backup used for recovery next time.
             let _ = fs::copy(&self.state_file, self.backup_file());
-            if !secrets_readable {
+            if !legacy_secrets_readable && !self.credentials_file.exists() {
                 self.add_warning(
                     "Algumas credenciais salvas não puderam ser descriptografadas nesta conta do Windows (a pasta pode ter sido movida de outro PC). Faça login novamente na Twitch e revise a URL do PixGG.",
                 );
             }
-            ensure_control_token(&mut state);
-            return state;
+            loaded
+        } else {
+            let preserved = self.data_dir.join(format!(
+                "state.corrupt-{}.json",
+                chrono::Utc::now().format("%Y%m%d-%H%M%S")
+            ));
+            let preserved_note = match fs::rename(&self.state_file, &preserved) {
+                Ok(()) => format!(" O arquivo corrompido foi preservado em {}.", preserved.display()),
+                Err(_) => String::new(),
+            };
+
+            let (recovered, message) = match read_state_file(&self.backup_file()) {
+                Some((state, _)) => (
+                    state,
+                    format!(
+                        "O arquivo de ajustes estava corrompido e {} restaurou o último backup válido.{preserved_note}",
+                        crate::branding::APP_NAME
+                    ),
+                ),
+                None => (
+                    PersistedState::default(),
+                    format!(
+                        "O arquivo de ajustes estava corrompido e não havia backup; {} iniciou com os padrões.{preserved_note}",
+                        crate::branding::APP_NAME
+                    ),
+                ),
+            };
+            self.add_warning(&message);
+            recovered
+        };
+
+        // Load per-PC DPAPI credentials from %LOCALAPPDATA%\ProjectStage\credentials.json.
+        if let Some((creds, creds_readable)) = read_local_credentials(&self.credentials_file) {
+            state.auth = creds.auth;
+            if !creds.legacy_oauth_token.is_empty() {
+                state.settings.twitch.oauth_token = creds.legacy_oauth_token;
+            }
+            state.secrets = creds.secrets;
+            if !creds_readable {
+                self.add_warning(
+                    "Algumas credenciais locais não puderam ser descriptografadas neste PC. Faça login novamente na Twitch e revise a URL do PixGG.",
+                );
+            }
         }
 
-        let preserved = self.data_dir.join(format!(
-            "state.corrupt-{}.json",
-            chrono::Utc::now().format("%Y%m%d-%H%M%S")
-        ));
-        let preserved_note = match fs::rename(&self.state_file, &preserved) {
-            Ok(()) => format!(" O arquivo corrompido foi preservado em {}.", preserved.display()),
-            Err(_) => String::new(),
-        };
-
-        let (mut state, message) = match read_state_file(&self.backup_file()) {
-            Some((state, _)) => (
-                state,
-                format!(
-                    "O arquivo de ajustes estava corrompido e {} restaurou o último backup válido.{preserved_note}",
-                    crate::branding::APP_NAME
-                ),
-            ),
-            None => (
-                PersistedState::default(),
-                format!(
-                    "O arquivo de ajustes estava corrompido e não havia backup; {} iniciou com os padrões.{preserved_note}",
-                    crate::branding::APP_NAME
-                ),
-            ),
-        };
-
         ensure_control_token(&mut state);
-        self.add_warning(&message);
         state
     }
 
@@ -170,6 +223,7 @@ impl SettingsStore {
         StateTarget {
             data_dir: self.data_dir.clone(),
             state_file: self.state_file.clone(),
+            credentials_file: self.credentials_file.clone(),
         }
     }
 
@@ -301,24 +355,73 @@ fn read_state_file(path: &Path) -> Option<(PersistedState, bool)> {
     Some((state, secrets_readable))
 }
 
-/// The single list of credential fields encrypted at rest. Anything that
-/// stores a token or private webhook/widget URL must be added here and in `reveal_secrets`.
-fn protect_secrets(state: &mut PersistedState) {
-    let token = &mut state.settings.twitch.oauth_token;
-    *token = secret_store::protect(token);
-    for account in [&mut state.auth.bot, &mut state.auth.broadcaster]
+/// Encrypts per-PC credentials before writing to `credentials.json`.
+fn protect_local_credentials(creds: &mut LocalCredentials) {
+    creds.legacy_oauth_token = secret_store::protect(&creds.legacy_oauth_token);
+    for account in [&mut creds.auth.bot, &mut creds.auth.broadcaster]
         .into_iter()
         .flatten()
     {
         account.access_token = secret_store::protect(&account.access_token);
         account.refresh_token = secret_store::protect(&account.refresh_token);
     }
-    state.secrets.pixgg_widget_url = secret_store::protect(&state.secrets.pixgg_widget_url);
-    state.secrets.control_token = secret_store::protect(&state.secrets.control_token);
+    creds.secrets.pixgg_widget_url = secret_store::protect(&creds.secrets.pixgg_widget_url);
+    creds.secrets.control_token = secret_store::protect(&creds.secrets.control_token);
 }
 
-/// Decrypts credential fields in place. A field that cannot be decrypted is
-/// cleared (the user signs in again) and reported via the return value.
+/// Loads and decrypts per-PC credentials from `credentials.json`.
+fn read_local_credentials(path: &Path) -> Option<(LocalCredentials, bool)> {
+    let contents = fs::read_to_string(path).ok()?;
+    let mut creds = serde_json::from_str::<LocalCredentials>(&contents).ok()?;
+    let mut all_readable = true;
+
+    match secret_store::unprotect(&creds.legacy_oauth_token) {
+        Ok(plain) => creds.legacy_oauth_token = plain,
+        Err(_) => {
+            creds.legacy_oauth_token.clear();
+            all_readable = false;
+        }
+    }
+
+    for account in [&mut creds.auth.bot, &mut creds.auth.broadcaster] {
+        let Some(signed_in) = account.as_mut() else {
+            continue;
+        };
+        let access = secret_store::unprotect(&signed_in.access_token);
+        let refresh = secret_store::unprotect(&signed_in.refresh_token);
+        match (access, refresh) {
+            (Ok(access), Ok(refresh)) => {
+                signed_in.access_token = access;
+                signed_in.refresh_token = refresh;
+            }
+            _ => {
+                *account = None;
+                all_readable = false;
+            }
+        }
+    }
+
+    match secret_store::unprotect(&creds.secrets.pixgg_widget_url) {
+        Ok(plain) => creds.secrets.pixgg_widget_url = plain,
+        Err(_) => {
+            creds.secrets.pixgg_widget_url.clear();
+            all_readable = false;
+        }
+    }
+
+    match secret_store::unprotect(&creds.secrets.control_token) {
+        Ok(plain) => creds.secrets.control_token = plain,
+        Err(_) => {
+            creds.secrets.control_token.clear();
+            all_readable = false;
+        }
+    }
+
+    Some((creds, all_readable))
+}
+
+/// Decrypts legacy inline credential fields in `state.json` (used for automatic
+/// one-time migration into per-PC `credentials.json`).
 fn reveal_secrets(state: &mut PersistedState) -> bool {
     let mut all_readable = true;
     let token = &mut state.settings.twitch.oauth_token;
@@ -607,6 +710,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         SettingsStore {
             state_file: dir.join("state.json"),
+            credentials_file: dir.join("local-credentials.json"),
             runtime_log_file: dir.join("runtime.log"),
             diagnostics_dir: dir.clone(),
             storage: StorageInfo::default(),
@@ -728,5 +832,65 @@ mod tests {
         assert_eq!(reopened.settings.paid.min_bits, 250);
         assert_eq!(reopened.settings.apple_music.playlist_name, "Live do Delte");
         assert!(!reopened.secrets.control_token.is_empty());
+    }
+
+    #[test]
+    fn onedrive_sync_keeps_state_portable_and_credentials_per_pc() {
+        let shared_onedrive_dir = std::env::temp_dir().join(format!(
+            "project-stage-onedrive-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let pc_a_local = std::env::temp_dir().join(format!(
+            "project-stage-pca-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let pc_b_local = std::env::temp_dir().join(format!(
+            "project-stage-pcb-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&shared_onedrive_dir).unwrap();
+        fs::create_dir_all(&pc_a_local).unwrap();
+        fs::create_dir_all(&pc_b_local).unwrap();
+
+        let make_pc = |local_dir: &Path| SettingsStore {
+            state_file: shared_onedrive_dir.join("state.json"),
+            credentials_file: local_dir.join("credentials.json"),
+            runtime_log_file: shared_onedrive_dir.join("runtime.log"),
+            diagnostics_dir: shared_onedrive_dir.clone(),
+            storage: StorageInfo::default(),
+            data_dir: shared_onedrive_dir.clone(),
+            log_handle: Mutex::new(None),
+        };
+
+        let mut pc_a = make_pc(&pc_a_local);
+        let mut state_a = configured_state();
+        state_a.settings.twitch.channel = "delte__".to_string();
+        state_a.settings.moderation.blocked_artists = vec!["Artista Sync".to_string()];
+        state_a.secrets.pixgg_widget_url = "https://pixgg.com/alerts/pc-a-secret".to_string();
+        state_a.secrets.control_token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+        pc_a.save_persisted_state(&state_a).unwrap();
+
+        // OneDrive state.json must NEVER contain secrets or DPAPI tokens.
+        let raw_onedrive_state = fs::read_to_string(&pc_a.state_file).unwrap();
+        assert!(!raw_onedrive_state.contains("pc-a-secret"));
+        assert!(!raw_onedrive_state.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+        assert!(raw_onedrive_state.contains("Artista Sync"));
+
+        // PC B opens the same OneDrive folder with its own local credentials:
+        let mut pc_b = make_pc(&pc_b_local);
+        let mut state_b = pc_b.load_persisted_state();
+        assert_eq!(state_b.settings.twitch.channel, "delte__");
+        assert_eq!(state_b.settings.moderation.blocked_artists, vec!["Artista Sync"]);
+        assert!(pc_b.storage.warning.is_none());
+
+        // PC B saves its own credentials + updates a setting -> PC A keeps its own credentials!
+        state_b.secrets.pixgg_widget_url = "https://pixgg.com/alerts/pc-b-secret".to_string();
+        state_b.settings.request_limits.max_per_user = 5;
+        pc_b.save_persisted_state(&state_b).unwrap();
+
+        let reloaded_a = pc_a.load_persisted_state();
+        assert_eq!(reloaded_a.settings.request_limits.max_per_user, 5);
+        assert_eq!(reloaded_a.secrets.pixgg_widget_url, "https://pixgg.com/alerts/pc-a-secret");
+        assert_eq!(reloaded_a.secrets.control_token, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     }
 }

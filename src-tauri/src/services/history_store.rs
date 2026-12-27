@@ -163,7 +163,7 @@ impl HistoryStore {
         let mut unique_tracks: HashSet<String> = HashSet::new();
         let mut track_counts: HashMap<String, (String, String, Option<String>, usize)> =
             HashMap::new();
-        let mut artist_counts: HashMap<String, (String, usize)> = HashMap::new();
+        let mut artist_counts: HashMap<String, (String, Option<String>, usize)> = HashMap::new();
         let mut requester_counts: HashMap<String, (String, usize)> = HashMap::new();
 
         for entry in &filtered {
@@ -198,8 +198,11 @@ impl HistoryStore {
             if !entry.artist.trim().is_empty() {
                 let a = artist_counts
                     .entry(entry.artist.to_lowercase())
-                    .or_insert_with(|| (entry.artist.clone(), 0));
-                a.1 += 1;
+                    .or_insert_with(|| (entry.artist.clone(), entry.artwork_url.clone(), 0));
+                a.2 += 1;
+                if a.1.is_none() && entry.artwork_url.is_some() {
+                    a.1 = entry.artwork_url.clone();
+                }
             }
 
             let r = requester_counts
@@ -222,11 +225,11 @@ impl HistoryStore {
 
         let mut top_artists: Vec<RetrospectiveItem> = artist_counts
             .into_values()
-            .map(|(label, count)| RetrospectiveItem {
+            .map(|(label, artwork_url, count)| RetrospectiveItem {
                 label,
                 secondary: String::new(),
                 count,
-                artwork_url: None,
+                artwork_url,
             })
             .collect();
         top_artists.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.label.cmp(&b.label)));

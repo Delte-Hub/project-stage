@@ -472,7 +472,10 @@ pub async fn fetch_artwork_data_url(
         Err(_) => return Ok(None),
     };
     let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
-    if parsed.scheme() != "https" || !(host == "mzstatic.com" || host.ends_with(".mzstatic.com")) {
+    let allowed_host = host == "mzstatic.com"
+        || host.ends_with(".mzstatic.com")
+        || host == "static-cdn.jtvnw.net";
+    if parsed.scheme() != "https" || !allowed_host {
         return Ok(None);
     }
 
@@ -499,4 +502,128 @@ pub async fn fetch_artwork_data_url(
     };
     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
     Ok(Some(format!("data:{content_type};base64,{b64}")))
+}
+
+#[tauri::command]
+pub async fn save_retrospective_png(
+    year: i32,
+    month: Option<u32>,
+    png_data_url: String,
+    context: State<'_, Arc<AppContext>>,
+) -> Result<String, String> {
+    let base_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+        .unwrap_or_else(|| {
+            context
+                .storage
+                .data_dir
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| context.storage.data_dir.clone())
+        });
+
+    let saved_path =
+        write_retrospective_png_to_dir(&base_dir, year, month, &png_data_url)?;
+    if let Some(folder) = saved_path.parent() {
+        let _ = crate::services::window_shell::reveal_directory(folder);
+    }
+    Ok(saved_path.display().to_string())
+}
+
+fn month_folder_pt(month: u32) -> &'static str {
+    match month {
+        1 => "01 - Janeiro",
+        2 => "02 - Fevereiro",
+        3 => "03 - Março",
+        4 => "04 - Abril",
+        5 => "05 - Maio",
+        6 => "06 - Junho",
+        7 => "07 - Julho",
+        8 => "08 - Agosto",
+        9 => "09 - Setembro",
+        10 => "10 - Outubro",
+        11 => "11 - Novembro",
+        12 => "12 - Dezembro",
+        _ => "00 - Geral",
+    }
+}
+
+pub(crate) fn write_retrospective_png_to_dir(
+    base_dir: &std::path::Path,
+    year: i32,
+    month: Option<u32>,
+    png_data_url: &str,
+) -> Result<std::path::PathBuf, String> {
+    use base64::Engine;
+    use std::io::Write;
+
+    let year = year.clamp(2000, 2100);
+    let b64 = png_data_url
+        .trim()
+        .strip_prefix("data:image/png;base64,")
+        .unwrap_or(png_data_url.trim());
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|_| "Imagem PNG inválida.".to_string())?;
+    const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if bytes.len() < 8 || &bytes[..8] != PNG_MAGIC {
+        return Err("Conteúdo não é um PNG válido.".to_string());
+    }
+    if bytes.len() > 15 * 1024 * 1024 {
+        return Err("Arquivo PNG excedeu o limite máximo.".to_string());
+    }
+
+    let streamer_slug = crate::branding::STREAMER_DISPLAY.to_lowercase();
+    let (folder, filename) = if let Some(m) = month.filter(|&m| (1..=12).contains(&m)) {
+        (
+            base_dir
+                .join("Retrospectiva")
+                .join(year.to_string())
+                .join(month_folder_pt(m)),
+            format!("retrospectiva-{streamer_slug}-{year}-{m:02}.png"),
+        )
+    } else {
+        (
+            base_dir.join("Retrospectiva").join(year.to_string()),
+            format!("retrospectiva-{streamer_slug}-{year}.png"),
+        )
+    };
+
+    std::fs::create_dir_all(&folder)
+        .map_err(|e| format!("Não consegui criar a pasta da Retrospectiva: {e}"))?;
+    let target = folder.join(filename);
+    let temp = target.with_extension("png.tmp");
+    {
+        let mut f = std::fs::File::create(&temp)
+            .map_err(|e| format!("Falha ao gravar PNG: {e}"))?;
+        f.write_all(&bytes)
+            .map_err(|e| format!("Falha ao escrever PNG: {e}"))?;
+        let _ = f.sync_all();
+    }
+    std::fs::rename(&temp, &target)
+        .map_err(|e| format!("Falha ao salvar PNG final: {e}"))?;
+    Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_retrospective_png_in_year_and_month_folder() {
+        let dir = std::env::temp_dir().join(format!(
+            "project-stage-retro-png-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let tiny_png_b64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let saved = write_retrospective_png_to_dir(&dir, 2026, Some(12), tiny_png_b64)
+            .expect("should save monthly PNG");
+        assert!(saved.exists());
+        let normalized = saved.to_string_lossy().replace('\\', "/");
+        assert!(normalized.ends_with("/Retrospectiva/2026/12 - Dezembro/retrospectiva-delte-2026-12.png"));
+
+        // Invalid non-PNG payload must be rejected.
+        assert!(write_retrospective_png_to_dir(&dir, 2026, Some(12), "bm90LWEtcG5n").is_err());
+    }
 }
