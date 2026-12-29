@@ -51,6 +51,9 @@
     "allow-get-history",
     "allow-get-ranking",
     "allow-get-retrospective",
+    "allow-set-retrospective-overlay",
+    "allow-fetch-artwork-data-url",
+    "allow-save-retrospective-png",
     "allow-get-control-token",
     "allow-regenerate-control-token"
   ]

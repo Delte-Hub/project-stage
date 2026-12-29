@@ -1,6 +1,6 @@
 [package]
 name = "project_stage"
-version = "1.0.3"
+version = "1.0.4"
 description = "Project Stage — Twitch song requests on Apple Music (GPL-3.0 fork of AppleCrap)"
 authors = ["Delte", "KerdyLives (AppleCrap original author)"]
 license = "GPL-3.0-only"

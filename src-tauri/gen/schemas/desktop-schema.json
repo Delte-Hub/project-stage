@@ -273,6 +273,12 @@
           "markdownDescription": "Enables the export_diagnostics command without any pre-configured scope."
         },
         {
+          "description": "Enables the fetch_artwork_data_url command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-fetch-artwork-data-url",
+          "markdownDescription": "Enables the fetch_artwork_data_url command without any pre-configured scope."
+        },
+        {
           "description": "Enables the get_control_token command without any pre-configured scope.",
           "type": "string",
           "const": "allow-get-control-token",
@@ -405,6 +411,12 @@
           "markdownDescription": "Enables the save_pixgg_widget_url command without any pre-configured scope."
         },
         {
+          "description": "Enables the save_retrospective_png command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-save-retrospective-png",
+          "markdownDescription": "Enables the save_retrospective_png command without any pre-configured scope."
+        },
+        {
           "description": "Enables the save_settings command without any pre-configured scope.",
           "type": "string",
           "const": "allow-save-settings",
@@ -427,6 +439,12 @@
           "type": "string",
           "const": "allow-set-requests-open",
           "markdownDescription": "Enables the set_requests_open command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_retrospective_overlay command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-retrospective-overlay",
+          "markdownDescription": "Enables the set_retrospective_overlay command without any pre-configured scope."
         },
         {
           "description": "Enables the sign_out_twitch command without any pre-configured scope.",
@@ -567,6 +585,12 @@
           "markdownDescription": "Denies the export_diagnostics command without any pre-configured scope."
         },
         {
+          "description": "Denies the fetch_artwork_data_url command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-fetch-artwork-data-url",
+          "markdownDescription": "Denies the fetch_artwork_data_url command without any pre-configured scope."
+        },
+        {
           "description": "Denies the get_control_token command without any pre-configured scope.",
           "type": "string",
           "const": "deny-get-control-token",
@@ -699,6 +723,12 @@
           "markdownDescription": "Denies the save_pixgg_widget_url command without any pre-configured scope."
         },
         {
+          "description": "Denies the save_retrospective_png command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-save-retrospective-png",
+          "markdownDescription": "Denies the save_retrospective_png command without any pre-configured scope."
+        },
+        {
           "description": "Denies the save_settings command without any pre-configured scope.",
           "type": "string",
           "const": "deny-save-settings",
@@ -721,6 +751,12 @@
           "type": "string",
           "const": "deny-set-requests-open",
           "markdownDescription": "Denies the set_requests_open command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_retrospective_overlay command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-retrospective-overlay",
+          "markdownDescription": "Denies the set_retrospective_overlay command without any pre-configured scope."
         },
         {
           "description": "Denies the sign_out_twitch command without any pre-configured scope.",

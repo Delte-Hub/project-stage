@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-retrospective-overlay"
+description = "Enables the set_retrospective_overlay command without any pre-configured scope."
+commands.allow = ["set_retrospective_overlay"]
+
+[[permission]]
+identifier = "deny-set-retrospective-overlay"
+description = "Denies the set_retrospective_overlay command without any pre-configured scope."
+commands.deny = ["set_retrospective_overlay"]

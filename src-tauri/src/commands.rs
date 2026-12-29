@@ -626,4 +626,54 @@ mod tests {
         // Invalid non-PNG payload must be rejected.
         assert!(write_retrospective_png_to_dir(&dir, 2026, Some(12), "bm90LWEtcG5n").is_err());
     }
+
+    #[test]
+    fn every_registered_command_is_declared_in_manifest_and_capabilities() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let lib_rs = std::fs::read_to_string(root.join("src/lib.rs")).expect("read lib.rs");
+        let build_rs = std::fs::read_to_string(root.join("build.rs")).expect("read build.rs");
+        let default_cap: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join("capabilities/default.json"))
+                .expect("read default.json"),
+        )
+        .expect("parse default.json");
+        let player_cap: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join("capabilities/player-bridge.json"))
+                .expect("read player-bridge.json"),
+        )
+        .expect("parse player-bridge.json");
+
+        let handler_block = lib_rs
+            .split("tauri::generate_handler![")
+            .nth(1)
+            .and_then(|s| s.split(']').next())
+            .expect("find generate_handler! block");
+        let registered: Vec<&str> = handler_block
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        assert!(!registered.is_empty());
+
+        let granted: std::collections::HashSet<String> = default_cap["permissions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(player_cap["permissions"].as_array().into_iter().flatten())
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+
+        for cmd in registered {
+            let quoted = format!("\"{cmd}\"");
+            assert!(
+                build_rs.contains(&quoted),
+                "command `{cmd}` missing from src-tauri/build.rs AppManifest"
+            );
+            let perm = format!("allow-{}", cmd.replace('_', "-"));
+            assert!(
+                granted.contains(&perm),
+                "permission `{perm}` for command `{cmd}` missing from src-tauri/capabilities/"
+            );
+        }
+    }
 }

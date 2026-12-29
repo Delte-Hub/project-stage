@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-fetch-artwork-data-url"
+description = "Enables the fetch_artwork_data_url command without any pre-configured scope."
+commands.allow = ["fetch_artwork_data_url"]
+
+[[permission]]
+identifier = "deny-fetch-artwork-data-url"
+description = "Denies the fetch_artwork_data_url command without any pre-configured scope."
+commands.deny = ["fetch_artwork_data_url"]
