@@ -211,6 +211,7 @@ type Banner = {
   tone: 'info' | 'warn' | 'error'
   title: string
   detail?: string
+  link?: { label: string; href: string }
   actions?: Array<{ label: string; primary?: boolean; busy?: boolean; run: () => void }>
   dismiss?: () => void
 }
@@ -219,12 +220,54 @@ export function AlertStack({ store, state }: { store: AppStore; state: AppState 
   const banners: Banner[] = []
 
   if (state.update) {
-    banners.push({
-      id: 'update',
-      tone: 'info',
-      title: `Nova versão ${state.update.version} disponível`,
-      detail: 'Baixe a nova versão portátil na página de releases do fork.',
-    })
+    const installing = store.busyAction === 'install-update'
+    const releaseUrl = state.update.releaseUrl
+    const safeReleaseLink =
+      releaseUrl && (releaseUrl.startsWith('https://') || releaseUrl.startsWith('http://'))
+        ? { label: releaseUrl, href: releaseUrl }
+        : undefined
+
+    banners.push(
+      state.update.rolledBack
+        ? {
+            id: 'update',
+            tone: 'warn',
+            title: `Nova versão ${state.update.version} disponível`,
+            detail:
+              'Esta versão não iniciou da última vez neste PC e não será instalada automaticamente.',
+            link: safeReleaseLink,
+          }
+        : store.updateError
+          ? {
+              id: 'update',
+              tone: 'error',
+              title: `Nova versão ${state.update.version} disponível`,
+              detail: store.updateError,
+              link: safeReleaseLink,
+              actions: [
+                {
+                  label: installing ? 'Atualizando…' : 'Atualizar agora',
+                  primary: true,
+                  busy: installing,
+                  run: () => void store.installUpdate(),
+                },
+              ],
+            }
+          : {
+              id: 'update',
+              tone: 'info',
+              title: `Nova versão ${state.update.version} disponível`,
+              detail: 'Clique em Atualizar agora. Seus ajustes e a fila são mantidos.',
+              actions: [
+                {
+                  label: installing ? 'Atualizando…' : 'Atualizar agora',
+                  primary: true,
+                  busy: installing,
+                  run: () => void store.installUpdate(),
+                },
+              ],
+            },
+    )
   }
 
   for (const alert of state.alerts) {
@@ -275,6 +318,19 @@ export function AlertStack({ store, state }: { store: AppStore; state: AppState 
           <div className={s.alertText}>
             <span className={s.alertTitle}>{banner.title}</span>
             {banner.detail ? <span className={s.alertDetail}>{banner.detail}</span> : null}
+            {banner.link ? (
+              <span className={s.alertDetail}>
+                Release:{' '}
+                <a
+                  href={banner.link.href}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ color: 'inherit', textDecoration: 'underline', wordBreak: 'break-all' }}
+                >
+                  {banner.link.label}
+                </a>
+              </span>
+            ) : null}
           </div>
           <div className={s.alertActions}>
             {banner.actions?.map((action) => (

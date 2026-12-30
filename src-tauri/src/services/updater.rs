@@ -134,6 +134,11 @@ pub async fn download_and_stage(client: &reqwest::Client, update: &UpdateInfo) -
         let mut output = fs::File::create(&staged)
             .with_context(|| format!("Cannot write next to the app at {}", staged.display()))?;
         std::io::copy(&mut entry, &mut output)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&staged, fs::Permissions::from_mode(0o755));
+        }
         Ok(staged)
     })
     .await??;

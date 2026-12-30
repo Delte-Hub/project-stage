@@ -148,6 +148,7 @@ export function useAppStore() {
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState<SearchResult | null>(null)
   const [notice, setNotice] = useState(`Iniciando ${APP_NAME}...`)
+  const [updateError, setUpdateError] = useState<string | null>(null)
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle')
   const hydratedDraft = useRef(false)
@@ -736,6 +737,7 @@ export function useAppStore() {
   }
 
   const checkForUpdates = async () => {
+    setUpdateError(null)
     const nextState = await runAction('check-updates', checkForUpdatesCommand)
     if (nextState) {
       adoptState(nextState)
@@ -748,9 +750,28 @@ export function useAppStore() {
   }
 
   const installUpdate = async () => {
-    const result = await runAction('install-update', installUpdateCommand)
-    if (result) {
-      applyResultNotice(result)
+    setUpdateError(null)
+    setBusyAction('install-update')
+    try {
+      if (draftRevision.current !== savedRevision.current) {
+        await saveNow(settingsDraft)
+      }
+      const result = await installUpdateCommand()
+      if (result) {
+        applyResultNotice(result)
+        if (!result.ok) {
+          setUpdateError(result.message || 'Falha ao instalar atualização.')
+        }
+      }
+      return result
+    } catch (error) {
+      console.error(error)
+      const message = errorMessage(error)
+      setNotice(message)
+      setUpdateError(message)
+      return undefined
+    } finally {
+      setBusyAction(null)
     }
   }
 
@@ -793,6 +814,7 @@ export function useAppStore() {
     searchResults,
     notice,
     setNotice,
+    updateError,
     busyAction,
     saveStatus,
     featuredRequest,

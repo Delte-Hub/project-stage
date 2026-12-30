@@ -66,8 +66,7 @@ impl AppContext {
                 self.add_log(LogLevel::Error, format!("Update download failed: {error}"))
                     .await;
                 return CommandResult::error(format!(
-                    "Update failed: {error}. You can download it manually from {}.",
-                    update.release_url
+                    "Falha ao baixar atualização: {error}."
                 ));
             }
         };
@@ -80,6 +79,8 @@ impl AppContext {
             ),
         )
         .await;
+
+        self.flush_pending_state().await;
 
         // Let go of the overlay's port and our Twitch connections before the
         // new version starts, so it can take them over.
@@ -103,8 +104,7 @@ impl AppContext {
                 let _ = self.connect_bot().await;
             }
             return CommandResult::error(format!(
-                "Update failed: {error}. You can download it manually from {}.",
-                update.release_url
+                "Falha ao instalar atualização: {error}."
             ));
         }
 
@@ -114,7 +114,7 @@ impl AppContext {
             handle.exit(0);
         });
 
-        CommandResult::ok("Update installed. Restarting...")
+        CommandResult::ok("Atualização instalada. Reiniciando…")
     }
 
     /// Closes the overlay server and the Twitch connections ahead of a

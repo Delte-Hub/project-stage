@@ -419,8 +419,14 @@ mod process {
     pub fn spawn_clean(exe: &std::path::Path, args: &[&str]) -> anyhow::Result<u32> {
         Ok(std::process::Command::new(exe).args(args).spawn()?.id())
     }
-    pub fn is_running(_pid: u32) -> bool {
-        false
+    pub fn is_running(pid: u32) -> bool {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        // /proc/<pid>/stat format: "<pid> (<comm>) <state> ..."; zombie 'Z' is not running.
+        stat.rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .is_some_and(|state| state != "Z")
     }
     pub fn terminate(_pid: u32) {}
 }
